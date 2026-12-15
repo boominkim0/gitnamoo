@@ -41,11 +41,12 @@ const FONT_SIZE: f32 = 12.5;
 const LINE_H: f32 = 17.0;
 const SCROLLBACK: usize = 5000;
 
-pub const BG: u32 = 0x1e1f22;
-const FG: u32 = 0xd4d4d4;
+// 솔 theme, dark: ink ground with low-chroma forest colours.
+pub const BG: u32 = 0x1b1e1a;
+const FG: u32 = 0xd2d1ca;
 const ANSI: [u32; 16] = [
-    0x1e1f22, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xc8ccd4, //
-    0x5c6370, 0xef7b86, 0xa9d48a, 0xf0d08c, 0x7bbff5, 0xd38fe8, 0x6cc7d3, 0xffffff,
+    0x1b1e1a, 0xcd958b, 0x85b18e, 0xb9a272, 0x80aace, 0xc593af, 0x6eb3b2, 0xc9c8c1, //
+    0x6e6e68, 0xe2b0a7, 0xa3c9aa, 0xd0bb92, 0x9ec3e2, 0xdbafc7, 0x90caca, 0xfbfbf8,
 ];
 
 #[derive(Clone)]
@@ -505,9 +506,9 @@ impl Element for TerminalElement {
         if let Some((row, col, focused)) = frame.cursor {
             let b = Bounds::new(at(row, col), size(cw, px(LINE_H)));
             if focused {
-                window.paint_quad(fill(b, hex(0xaeafad)));
+                window.paint_quad(fill(b, hex(0xa09f98)));
             } else {
-                window.paint_quad(gpui::outline(b, hex(0xaeafad), gpui::BorderStyle::Solid));
+                window.paint_quad(gpui::outline(b, hex(0xa09f98), gpui::BorderStyle::Solid));
             }
         }
         for (row, (_, segs)) in frame.rows.iter().enumerate() {
@@ -537,9 +538,9 @@ impl Element for TerminalElement {
             let run = TextRun {
                 len: text.len(),
                 font: mono,
-                color: hex(0xffffff),
-                background_color: Some(hex(0x3a3d41)),
-                underline: Some(gpui::UnderlineStyle { color: Some(hex(0xffffff)), thickness: px(1.), wavy: false }),
+                color: hex(0xfbfbf8),
+                background_color: Some(hex(0x383c37)),
+                underline: Some(gpui::UnderlineStyle { color: Some(hex(0xfbfbf8)), thickness: px(1.), wavy: false }),
                 strikethrough: None,
             };
             let line = window.text_system().shape_line(text.into(), px(FONT_SIZE), &[run], None);
@@ -637,7 +638,7 @@ impl Render for Terminal {
                         .right_3()
                         .px_2()
                         .rounded_sm()
-                        .bg(hex(0x3a3d41))
+                        .bg(hex(0x383c37))
                         .text_xs()
                         .text_color(hex(FG))
                         .child("프로세스가 종료되었습니다"),

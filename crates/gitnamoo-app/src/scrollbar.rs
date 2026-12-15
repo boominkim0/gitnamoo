@@ -174,7 +174,7 @@ impl Element for Scrollbar {
         let hovered = hitbox.is_hovered(window);
         let thick = if hovered || active { WIDE } else { THIN };
         let alpha = if active { 0.55 } else if hovered { 0.42 } else { 0.26 };
-        let color = gpui::hsla(0., 0., 0., alpha);
+        let color = gpui::hsla(0., 0., if crate::theme::is_dark() { 1. } else { 0. }, alpha);
         let (origin, sz) = match axis {
             Axis::Vertical => (
                 point(bounds.right() - px(thick + 2.), bounds.top() + px(g.thumb_start + 2.)),

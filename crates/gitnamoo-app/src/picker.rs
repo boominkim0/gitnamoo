@@ -246,18 +246,24 @@ impl Picker {
             }))
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = div()
-            .id("picker-sidebar")
+    /// Logo, search and "open folder": pinned above the scrolling list.
+    fn render_sidebar_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.sidebar_scroll)
-            .bg(theme::sidebar_bg())
-            .border_r_1()
+            .border_b_1()
             .border_color(theme::border())
-            .pb_4()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px_3()
+                    .pt(px(14.))
+                    .child(crate::icons::logo_img(22.).border_1().border_color(theme::border()))
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("gitnamoo")),
+            )
             .child(
                 div().p_3().flex().flex_col().gap_2().child(self.search.clone()).child(
                     div()
@@ -266,7 +272,7 @@ impl Picker {
                         .py(px(5.))
                         .rounded_md()
                         .text_sm()
-                        .text_color(gpui::white())
+                        .text_color(theme::on_accent())
                         .bg(theme::accent())
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
@@ -275,7 +281,19 @@ impl Picker {
                         .child("다른 폴더 열기…  ⌘O")
                         .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                 ),
-            );
+            )
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut list = div()
+            .id("picker-sidebar")
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
+            .pt_1()
+            .pb_4();
 
         // Searching: one flat list of matches.
         if !self.query(cx).is_empty() {
@@ -374,12 +392,15 @@ impl Picker {
     fn render_info(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(path) = self.selected.clone() else {
             return div()
-                .flex_1()
+                .size_full()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
-                .text_color(theme::text_muted())
-                .child("왼쪽에서 저장소를 선택하세요")
+                .gap(px(10.))
+                .child(crate::icons::logo_img(88.).border_1().border_color(theme::border()).mb(px(8.)))
+                .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("gitnamoo"))
+                .child(div().text_sm().text_color(theme::text_muted()).child("왼쪽에서 저장소를 고르거나, ⌘O로 다른 폴더를 여세요"))
                 .into_any_element();
         };
         let info = self.info.as_ref().filter(|(p, _)| *p == path).map(|(_, i)| i.clone());
@@ -407,7 +428,7 @@ impl Picker {
                     .rounded_md()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(gpui::white())
+                    .text_color(theme::on_accent())
                     .bg(theme::accent())
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
@@ -777,15 +798,15 @@ fn initial_badge(path: &Path, size: f32) -> impl IntoElement {
         .size(px(size))
         .flex_shrink_0()
         .rounded_md()
-        .bg(theme::label_local())
+        .bg(theme::chip_local().0)
         .border_1()
-        .border_color(theme::label_local_border())
+        .border_color(theme::chip_local().1)
         .flex()
         .items_center()
         .justify_center()
         .text_size(px(size * 0.5))
         .font_weight(FontWeight::BOLD)
-        .text_color(theme::label_local_fg())
+        .text_color(theme::chip_local().2)
         .child(name(path).chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default())
 }
 
@@ -812,12 +833,23 @@ impl Render for Picker {
             .text_color(theme::text())
             .child(
                 div()
-                    .relative()
                     .w(px(280.))
                     .flex_shrink_0()
                     .h_full()
-                    .child(self.render_sidebar(cx))
-                    .child(scrollbar::Scrollbar::vertical("picker-sb", self.sidebar_scroll.clone())),
+                    .flex()
+                    .flex_col()
+                    .bg(theme::sidebar_bg())
+                    .border_r_1()
+                    .border_color(theme::border())
+                    .child(self.render_sidebar_header(cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.render_sidebar(cx))
+                            .child(scrollbar::Scrollbar::vertical("picker-sb", self.sidebar_scroll.clone())),
+                    ),
             )
             .child(
                 div()

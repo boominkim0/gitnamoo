@@ -480,27 +480,6 @@ fn file_body(bytes: Result<Vec<u8>, String>, mark: impl Fn(u32) -> Mark) -> Body
 }
 
 /// What the colours mean in the current mode.
-fn legend(mode: CodeMode) -> impl IntoElement {
-    let chip = |color: gpui::Rgba, label: &'static str| {
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .child(div().size(px(10.)).rounded_sm().bg(color).border_1().border_color(theme::border()))
-            .child(label)
-    };
-    let mut d = div().flex().items_center().gap_3().text_xs().text_color(theme::text_muted()).flex_shrink_0();
-    match mode {
-        CodeMode::Before => d = d.child(chip(theme::diff_removed_bg(), "이 커밋에서 지워지거나 바뀐 줄")),
-        CodeMode::After => d = d.child(chip(theme::diff_added_bg(), "이 커밋에서 추가되거나 바뀐 줄")),
-        CodeMode::Current => {
-            d = d.child(chip(theme::diff_added_bg(), "이 커밋에서 추가")).child(chip(gpui::rgb(0xfdf1dc), "커밋 이후 바뀐 줄"))
-        }
-        _ => {}
-    }
-    d
-}
-
 /// One code row: line number column(s), +/- sign for diffs, then the text,
 /// which is never clipped so the list can scroll sideways.
 fn code_row(ix: usize, line: &DiffLine, text: AnyElement, mark: Option<Mark>) -> AnyElement {
@@ -508,7 +487,7 @@ fn code_row(ix: usize, line: &DiffLine, text: AnyElement, mark: Option<Mark>) ->
     let bg = match mark {
         Some(Mark::Removed) => Some(theme::diff_removed_bg()),
         Some(Mark::Added) => Some(theme::diff_added_bg()),
-        Some(Mark::Later) => Some(gpui::rgb(0xfdf1dc)),
+        Some(Mark::Later) => Some(theme::diff_later_bg()),
         Some(Mark::None) => None,
         None => match line.kind {
             LineKind::Added => Some(theme::diff_added_bg()),
@@ -555,7 +534,7 @@ fn code_row(ix: usize, line: &DiffLine, text: AnyElement, mark: Option<Mark>) ->
 /// clipped to exactly half the row so it never spills into the other side.
 fn split_side(number: Option<u32>, text: AnyElement, changed: bool, empty: bool, added: bool, offset: f32) -> AnyElement {
     let bg = if empty {
-        Some(gpui::rgb(0xf6f6f7))
+        Some(theme::code_gutter_bg())
     } else if changed && added {
         Some(theme::diff_added_bg())
     } else if changed {
@@ -626,35 +605,41 @@ impl Render for CodeView {
             .border_color(theme::border())
             .bg(theme::sidebar_bg())
             .child(modes)
-            .child(legend(self.mode))
             .child(
+                // The path is selectable text: drag (or double-click) and ⌘C to copy.
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_xs()
-                    .text_color(theme::text_muted())
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_ellipsis_start()
-                    .child(match &self.spec {
-                        Some(s) if self.standalone => format!("{} · {}", s.file.path, s.commit.to_hex_with_len(7)),
-                        _ => path,
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .when(self.spec.is_some(), |d| {
+                        d.child(self.selection.text(
+                            Doc::Info(0),
+                            0,
+                            match &self.spec {
+                                Some(s) if self.standalone => format!("{} · {}", s.file.path, s.commit.to_hex_with_len(7)),
+                                _ => path,
+                            },
+                            cx,
+                        ))
                     }),
             )
             .when(!self.standalone && self.spec.is_some(), |d| {
                 d.child(
                     div()
                         .id("open-in-tab")
-                        .px_2()
-                        .py(px(2.))
-                        .rounded_sm()
-                        .text_xs()
-                        .border_1()
-                        .border_color(theme::border())
-                        .bg(theme::bg())
+                        .flex_shrink_0()
+                        .size(px(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::hover()))
-                        .child("새 탭에서 보기 ↗")
+                        .tooltip(|_, cx| crate::view::tooltip("새 탭에서 보기", cx))
+                        .child(gpui::svg().path(crate::icons::OPEN_TAB).size(px(14.)).text_color(theme::text_soft()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(spec) = this.spec.clone() {
                                 cx.emit(OpenInTab(spec, this.mode));

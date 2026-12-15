@@ -75,9 +75,9 @@ impl Render for TerminalPanel {
             .h(px(32.))
             .px_2()
             .flex_shrink_0()
-            .bg(rgb(0x2b2d30))
+            .bg(rgb(0x232621))
             .text_xs()
-            .text_color(rgb(0xb0b3b8));
+            .text_color(rgb(0xa09f98));
         for (ix, (t, _)) in self.tabs.iter().enumerate() {
             let active = ix == self.active;
             let term = t.read(cx);
@@ -96,8 +96,8 @@ impl Render for TerminalPanel {
                     .gap_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(active, |d| d.bg(rgb(BG)).text_color(rgb(0xe6e6e6)).font_weight(FontWeight::SEMIBOLD))
-                    .when(!active, |d| d.hover(|s| s.bg(rgb(0x35373b))))
+                    .when(active, |d| d.bg(rgb(BG)).text_color(rgb(0xd2d1ca)).font_weight(FontWeight::SEMIBOLD))
+                    .when(!active, |d| d.hover(|s| s.bg(rgb(0x2c2f2b))))
                     .child(div().min_w_0().truncate().child(if term.exited { format!("{name} (종료)") } else { name }))
                     .child(
                         div()
@@ -109,7 +109,7 @@ impl Render for TerminalPanel {
                             .justify_center()
                             .rounded_sm()
                             .when(!active, |d| d.invisible().group_hover(group, |s| s.visible()))
-                            .hover(|s| s.bg(rgb(0x4a4d52)))
+                            .hover(|s| s.bg(rgb(0x383c37)))
                             .child("✕")
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
@@ -134,7 +134,7 @@ impl Render for TerminalPanel {
                 .rounded_md()
                 .cursor_pointer()
                 .text_sm()
-                .hover(|s| s.bg(rgb(0x35373b)))
+                .hover(|s| s.bg(rgb(0x2c2f2b)))
                 .child("+")
                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
         );
@@ -147,7 +147,7 @@ impl Render for TerminalPanel {
                 .items_center()
                 .justify_center()
                 .text_sm()
-                .text_color(rgb(0x8b8e94))
+                .text_color(rgb(0xa09f98))
                 .child(self.error.clone().unwrap_or_else(|| "+ 를 눌러 터미널을 여세요".into()))
                 .into_any_element(),
         };

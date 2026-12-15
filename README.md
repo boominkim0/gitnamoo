@@ -8,6 +8,15 @@
 cargo run --release -p gitnamoo-app -- /path/to/repo   # 인자를 생략하면 지난번에 열어둔 탭을 복원
 ```
 
+## 맥 앱 빌드
+
+```sh
+scripts/bundle-macos.sh            # target/release/gitnamoo.app (앱 아이콘 포함, ad-hoc 서명)
+scripts/bundle-macos.sh --install  # 위와 같고 /Applications 에도 복사
+```
+
+앱 아이콘 원본은 `crates/gitnamoo-app/assets/appicon/`에 있습니다. `icon.svg`는 512px 이상, `icon-small.svg`는 256px 이하에 씁니다. SVG를 고쳤다면 `scripts/make-icns.sh`로 `AppIcon.icns`를 다시 만드세요(`brew install librsvg` 필요).
+
 ## 구조
 
 - `crates/gitnamoo-core`: Git 계층
@@ -18,7 +27,7 @@ cargo run --release -p gitnamoo-app -- /path/to/repo   # 인자를 생략하면 
   - `workspace.rs`: 타이틀바 자리의 탭 바. 탭 하나가 저장소 하나를 담당합니다.
   - `picker.rs`: 새 탭 화면(최근 저장소, `~/workspace`·`~/src`에서 찾은 저장소, 폴더 선택)
   - `view.rs`: 저장소 화면(툴바 / 사이드바 / 커밋 그래프 / 상세 정보·diff / stash 상세)
-  - `changes.rs`: 작업사항 화면(스테이지 안 됨·스테이지됨 목록, 작업 폴더 diff, 커밋)
+  - `changes.rs`: 작업사항 화면(준비 안 됨·준비됨 목록, 작업 폴더 diff, 커밋)
   - `input.rs`: 한글 입력기를 지원하는 한 줄 입력(gpui 예제 기반, Apache-2.0)
   - `recent.rs`: 최근 저장소와 열린 탭 목록을 `~/Library/Application Support/gitnamoo/`에 저장
 

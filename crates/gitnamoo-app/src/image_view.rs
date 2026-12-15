@@ -121,7 +121,7 @@ pub fn preview(sides: &[Side]) -> AnyElement {
                         .rounded_md()
                         .border_1()
                         .border_color(theme::border())
-                        .bg(gpui::rgb(0xf4f4f6))
+                        .bg(theme::image_bg())
                         .p_2()
                         .overflow_hidden()
                         .child(body),

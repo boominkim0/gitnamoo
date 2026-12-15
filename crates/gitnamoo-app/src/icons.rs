@@ -18,8 +18,16 @@ pub const FOLDER: &str = "icons/folder.svg";
 pub const CLOUD: &str = "icons/cloud.svg";
 pub const CURRENT: &str = "icons/current.svg";
 pub const TERMINAL: &str = "icons/terminal.svg";
+pub const SETTINGS: &str = "icons/settings.svg";
+pub const OPEN_TAB: &str = "icons/open-tab.svg";
+pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
+pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 
 const ALL: &[(&str, &[u8])] = &[
+    (SETTINGS, include_bytes!("../assets/icons/settings.svg")),
+    (OPEN_TAB, include_bytes!("../assets/icons/open-tab.svg")),
+    (CHEVRON_DOWN, include_bytes!("../assets/icons/chevron-down.svg")),
+    (CHEVRON_RIGHT, include_bytes!("../assets/icons/chevron-right.svg")),
     (BRANCH, include_bytes!("../assets/icons/branch.svg")),
     (FETCH, include_bytes!("../assets/icons/fetch.svg")),
     (PULL, include_bytes!("../assets/icons/pull.svg")),
@@ -46,4 +54,19 @@ impl AssetSource for Assets {
     fn list(&self, path: &str) -> anyhow::Result<Vec<SharedString>> {
         Ok(ALL.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| (*p).into()).collect())
     }
+}
+
+/// The app logo (the app icon without its shadow and margin) for use in the UI.
+pub fn logo() -> std::sync::Arc<gpui::Image> {
+    static LOGO: std::sync::OnceLock<std::sync::Arc<gpui::Image>> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, include_bytes!("../assets/appicon/logo.png").to_vec()))
+    })
+    .clone()
+}
+
+/// The logo at `size` points, with the app icon's corner rounding.
+pub fn logo_img(size: f32) -> gpui::Img {
+    use gpui::Styled;
+    gpui::img(logo()).size(gpui::px(size)).flex_shrink_0().rounded(gpui::px(size * 0.22))
 }

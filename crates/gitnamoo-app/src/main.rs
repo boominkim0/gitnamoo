@@ -28,7 +28,7 @@ use gpui_platform::application;
 
 actions!(
     gitnamoo,
-    [SelectPrev, SelectNext, OpenRepo, Refresh, Fetch, Pull, Push, Stash, Quit, NewTab, CloseTab, NextTab, PrevTab, ShowChanges, ShowCommits, ToggleSidebar, CopyText, ToggleGravatar, ToggleTerminal]
+    [SelectPrev, SelectNext, OpenRepo, Refresh, Fetch, Pull, Push, Stash, Quit, NewTab, CloseTab, NextTab, PrevTab, ShowChanges, ShowCommits, ToggleSidebar, CopyText, ToggleGravatar, ToggleTerminal, OpenSettings, CloseSettings]
 );
 
 fn main() {
@@ -52,6 +52,7 @@ fn main() {
     };
 
     application().with_assets(icons::Assets).run(move |cx: &mut App| {
+        theme::init(cx);
         filetree::init(cx);
         avatars::init(cx);
         code_view::init(cx);
@@ -62,6 +63,8 @@ fn main() {
         cx.bind_keys(code_view::key_bindings());
         cx.bind_keys([
             KeyBinding::new("cmd-1", ShowChanges, None),
+            KeyBinding::new("cmd-,", OpenSettings, None),
+            KeyBinding::new("escape", CloseSettings, Some("Settings")),
             KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
             KeyBinding::new("ctrl-`", ToggleTerminal, None),
             // ⌃` becomes ⌃₩ with the Korean input source, so also bind ⌘J.
@@ -86,7 +89,7 @@ fn main() {
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.set_menus([
-            Menu { name: "gitnamoo".into(), items: vec![MenuItem::action("gitnamoo 종료", Quit)], disabled: false },
+            Menu { name: "gitnamoo".into(), items: vec![MenuItem::action("설정…", OpenSettings), MenuItem::separator(), MenuItem::action("gitnamoo 종료", Quit)], disabled: false },
             Menu {
                 name: "저장소".into(),
                 items: vec![

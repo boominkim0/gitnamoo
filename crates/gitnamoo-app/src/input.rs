@@ -11,7 +11,7 @@ use gpui::{
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlobalElementId, LayoutId,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
     ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div,
-    fill, hsla, point, prelude::*, px, relative, rgba, size,
+    fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::*;
 
@@ -619,7 +619,7 @@ impl Element for TextElement {
         for (row, r) in ranges.iter().enumerate().skip(first).take(visible) {
             let top = bounds.top() + px(LINE_H * (row - first) as f32);
             let (text, color): (SharedString, _) = if empty {
-                (input.placeholder.clone(), hsla(0., 0., 0., 0.35))
+                (input.placeholder.clone(), theme::text_dim().into())
             } else {
                 (input.content[r.clone()].to_string().into(), style.color)
             };
@@ -661,7 +661,7 @@ impl Element for TextElement {
                     }
                     selections.push(fill(
                         Bounds::from_corners(point(bounds.left() + x0, top), point(bounds.left() + x1, top + px(LINE_H))),
-                        rgba(0x3366ff33),
+                        theme::text_selection(),
                     ));
                 }
             }
@@ -746,6 +746,7 @@ impl Render for TextInput {
             .border_1()
             .border_color(if focused { theme::accent() } else { theme::border() })
             .bg(theme::bg())
+            .text_color(theme::text())
             .text_sm()
             .line_height(px(LINE_H))
             .overflow_hidden()

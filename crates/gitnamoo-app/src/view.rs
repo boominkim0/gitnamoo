@@ -10,7 +10,7 @@ use gpui::{
     CursorStyle, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
     ClipboardItem, PromptLevel, Render, Subscription, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::*, px,
-    img, svg,
+    Div, Stateful, img, svg,
     uniform_list,
 };
 use gitnamoo_core::cli::{self, DiffLine, FileChange, LineKind, StashEntry};
@@ -87,6 +87,8 @@ enum MenuTarget {
     Stash(usize),
     /// One or more commit rows (several when right-clicking a multi-selection).
     Commits(Vec<usize>),
+    /// A file or folder in the code inspector, as a repository-relative path.
+    Path(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -112,6 +114,8 @@ enum MenuCmd {
     CopyIds,
     CopyShortIds,
     CopyMessages,
+    CopyPath,
+    CopyFullPath,
 }
 
 struct ContextMenu {
@@ -159,6 +163,9 @@ pub struct RepoView {
     repo: Option<Repo>,
     refs: Arc<[RefLabel]>,
     history: Option<Arc<History>>,
+    /// (colour, lane) of HEAD's graph row: the trunk. Computed once per history,
+    /// because looking up one row replays the lane layout from a checkpoint.
+    trunk: Option<(u8, u16)>,
     head_branch: Option<String>,
     changes: usize,
     /// Commits ahead of / behind the upstream branch.
@@ -306,6 +313,7 @@ impl RepoView {
             repo: None,
             refs: Arc::from([]),
             history: None,
+            trunk: None,
             head_branch: None,
             changes: 0,
             ahead_behind: None,
@@ -382,6 +390,9 @@ impl RepoView {
                     .or(history.head_row)
                     .map(|r| r as usize)
                     .or(if history.is_empty() { None } else { Some(0) });
+                self.trunk = history
+                    .head_row
+                    .and_then(|h| history.graph_rows(h as usize..h as usize + 1).first().map(|r| (r.color, r.lane)));
                 self.history = Some(history);
                 self.repo = Some(l.repo);
                 // Restore the selection without switching screens or jumping:
@@ -400,6 +411,7 @@ impl RepoView {
                 self.error = Some(format!("{e:#}").into());
                 self.repo = None;
                 self.history = None;
+                self.trunk = None;
             }
         }
         cx.notify();
@@ -945,7 +957,7 @@ impl RepoView {
                     .text_sm()
                     .border_1()
                     .cursor_pointer()
-                    .when(primary, |d| d.bg(theme::accent()).border_color(theme::accent()).text_color(gpui::white()))
+                    .when(primary, |d| d.bg(theme::accent()).border_color(theme::accent()).text_color(theme::on_accent()))
                     .when(!primary, |d| d.bg(theme::bg()).border_color(theme::border()))
                     .hover(|s| s.opacity(0.85))
                     .child(fix.label())
@@ -978,12 +990,12 @@ impl RepoView {
                         div()
                             .size(px(22.))
                             .rounded_full()
-                            .bg(gpui::rgb(0xfdf1dc))
+                            .bg(theme::warn_bg())
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_xs()
-                            .text_color(gpui::rgb(0xb7791f))
+                            .text_color(theme::warn_fg())
                             .child("!"),
                     )
                     .child(div().font_weight(FontWeight::MEDIUM).child(g.title.clone())),
@@ -1049,7 +1061,7 @@ impl RepoView {
                     .flex()
                     .justify_center()
                     .pt(px(100.))
-                    .bg(gpui::rgba(0x00000026))
+                    .bg(theme::overlay())
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                         this.problem = None;
                         cx.notify();
@@ -1074,7 +1086,7 @@ impl RepoView {
         };
         let (ahead, behind) = self.ahead_behind.unwrap_or((0, 0));
         let status: AnyElement = if let Some(e) = &self.error {
-            div().text_color(gpui::rgb(0xb7791f)).truncate().child(e.clone()).into_any_element()
+            div().text_color(theme::warn_fg()).truncate().child(e.clone()).into_any_element()
         } else if let Some(b) = &self.busy {
             div().text_color(theme::text_muted()).child(b.clone()).into_any_element()
         } else if let Some(m) = &self.message {
@@ -1253,6 +1265,11 @@ impl RepoView {
                 (format!("'{cur}'을(를) 여기로 리셋 (변경 유지)…"), MenuCmd::ResetMixed, true),
                 (format!("'{cur}'을(를) 여기로 리셋 (모두 버림)…"), MenuCmd::ResetHard, true),
             ],
+            MenuTarget::Path(_) => vec![
+                ("경로 복사".to_string(), MenuCmd::CopyPath, false),
+                ("전체 경로 복사".to_string(), MenuCmd::CopyFullPath, false),
+                ("이름 복사".to_string(), MenuCmd::CopyName, false),
+            ],
             MenuTarget::Stash(_) => vec![
                 ("보기".to_string(), MenuCmd::Show, false),
                 ("적용".to_string(), MenuCmd::StashApply, false),
@@ -1294,6 +1311,19 @@ impl RepoView {
                     }
                     _ => {}
                 }
+                return;
+            }
+            MenuTarget::Path(path) => {
+                let text = match cmd {
+                    MenuCmd::CopyPath => path,
+                    MenuCmd::CopyFullPath => match self.repo.as_ref() {
+                        Some(r) => r.workdir().join(&path).to_string_lossy().into_owned(),
+                        None => path,
+                    },
+                    MenuCmd::CopyName => path.rsplit('/').next().unwrap_or(&path).to_string(),
+                    _ => return,
+                };
+                self.copy(text, cx);
                 return;
             }
             MenuTarget::Ref(r) => r,
@@ -1476,7 +1506,7 @@ impl RepoView {
                     .rounded_sm()
                     .cursor_pointer()
                     .when(danger, |d| d.text_color(theme::danger()))
-                    .hover(|s| s.bg(theme::accent()).text_color(gpui::white()))
+                    .hover(|s| s.bg(theme::accent()).text_color(theme::on_accent()))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| this.run_menu(t.clone(), cmd, window, cx))),
             );
@@ -1528,7 +1558,7 @@ impl RepoView {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .text_color(gpui::white())
+                                .text_color(theme::on_accent())
                                 .text_xs()
                                 .child(if checkout { "✓" } else { "" }),
                         )
@@ -1558,7 +1588,7 @@ impl RepoView {
                             .py(px(2.))
                             .rounded_sm()
                             .text_xs()
-                            .text_color(gpui::white())
+                            .text_color(theme::on_accent())
                             .bg(theme::accent())
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.9))
@@ -1574,7 +1604,7 @@ impl RepoView {
                     .flex()
                     .justify_center()
                     .pt(px(120.))
-                    .bg(gpui::rgba(0x00000033))
+                    .bg(theme::overlay_strong())
                     .child(dialog),
             )
             .with_priority(1)
@@ -1739,8 +1769,11 @@ impl RepoView {
             .bg(theme::sidebar_bg())
             .border_r_1()
             .border_color(theme::border())
-            .py_2()
-            .text_sm()
+            .px(px(SIDE_INSET))
+            .pt(px(10.))
+            .pb(px(16.))
+            .gap(px(2.))
+            .text_size(px(13.))
             .text_color(theme::text_soft());
 
         list = list
@@ -1760,7 +1793,7 @@ impl RepoView {
                 self.mode == Mode::Commits,
                 cx.listener(|this, _, w, cx| this.show_commits(&ShowCommits, w, cx)),
             ))
-            .child(div().mx_3().my_2().border_t_1().border_color(theme::border()));
+            .child(div().mx(px(SIDE_PAD)).mt(px(10.)).mb(px(2.)).h(px(1.)).flex_shrink_0().bg(theme::border()));
 
         for (kind, key, title) in
             [(RefKind::Local, "local", "브랜치"), (RefKind::Remote, "remote", "원격"), (RefKind::Tag, "tag", "태그")]
@@ -1770,7 +1803,7 @@ impl RepoView {
                 continue;
             }
             let collapsed = self.collapsed.contains(key);
-            list = list.child(section_header(key, format!("{title} ({})", items.len()), collapsed, cx));
+            list = list.child(section_header(key, title, items.len(), collapsed, cx));
             if collapsed {
                 continue;
             }
@@ -1780,17 +1813,18 @@ impl RepoView {
                 let label = r.clone();
                 let target = r.target;
                 list = list.child(
-                    div()
-                        .id(SharedString::from(format!("ref-{kind:?}-{i}")))
-                        .px_3()
-                        .py(px(3.))
-                        .flex()
-                        .gap_1()
-                        .cursor_pointer()
+                    side_row(SharedString::from(format!("ref-{kind:?}-{i}")))
                         .hover(|s| s.bg(theme::hover()))
-                        .when(is_current, |d| d.font_weight(FontWeight::MEDIUM))
-                        .child(div().w(px(12.)).flex_shrink_0().child(if is_current { "✓" } else { "" }))
-                        .child(div().truncate().child(r.name.to_string()))
+                        .when(is_current, |d| d.font_weight(FontWeight::MEDIUM).text_color(theme::text()))
+                        .child(
+                            div()
+                                .w(px(16.))
+                                .flex_shrink_0()
+                                .flex()
+                                .justify_center()
+                                .when(is_current, |d| d.child(svg().path(icons::CURRENT).size(px(12.)).text_color(theme::accent()))),
+                        )
+                        .child(div().min_w_0().truncate().child(r.name.to_string()))
                         .on_mouse_down(MouseButton::Right, {
                             let label = label.clone();
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(MenuTarget::Ref(label.clone()), ev, cx))
@@ -1808,24 +1842,17 @@ impl RepoView {
 
         let stash_collapsed = self.collapsed.contains("stash");
         if !self.stashes.is_empty() {
-            list = list.child(section_header("stash", format!("스태시 ({})", self.stashes.len()), stash_collapsed, cx));
+            list = list.child(section_header("stash", "스태시", self.stashes.len(), stash_collapsed, cx));
         }
         if !self.stashes.is_empty() && !stash_collapsed {
             for (i, st) in self.stashes.iter().enumerate() {
                 let active = self.mode == Mode::Stash(i);
                 list = list.child(
-                    div()
-                        .id(("stash", i))
-                        .px_3()
-                        .py(px(3.))
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(theme::selection()))
+                    side_row(SharedString::from(format!("stash-{i}")))
+                        .when(active, |d| d.bg(theme::selection()).text_color(theme::text()))
                         .when(!active, |d| d.hover(|s| s.bg(theme::hover())))
                         .child(icon(icons::STASH, theme::text_muted()))
-                        .child(div().truncate().child(stash_title(&st.message)))
+                        .child(div().min_w_0().truncate().child(stash_title(&st.message)))
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(MenuTarget::Stash(i), ev, cx)),
@@ -1879,19 +1906,44 @@ impl RepoView {
                     in_commits && if multi.len() > 1 { multi.contains(&ix) } else { primary == Some(ix) }
                 };
                 let Some(repo) = this.repo.as_mut() else { return Vec::new() };
-                let mut graph_rows = history.graph_rows(range.clone()).into_iter();
+                // One extra row on each side: curves that change lanes span two rows.
+                let first = range.start.saturating_sub(1);
+                let mut graph_rows = history.graph_rows(first..range.end + 1);
+                let trunk = this.trunk;
                 let now = date::now();
                 let head_branch = this.head_branch.clone();
+                // The row above the first visible one, if it was fetched.
+                let mut above = (first < range.start).then(|| {
+                    let r = std::mem::take(&mut graph_rows[0]);
+                    (r.lower, r.lane, r.color)
+                });
                 range
                     .map(|ix| {
-                        let graph_row = graph_rows.next().unwrap_or_default();
+                        let at = ix - first;
+                        // Rows are visited in order: read the neighbours, then move this
+                        // row out (the row above was moved last time, so carry its tail).
+                        let next_upper = graph_rows.get(at + 1).map(|r| r.upper.clone());
+                        let row = graph_rows.get_mut(at).map(std::mem::take).unwrap_or_default();
+                        let (prev_lower, prev_node) = match above.replace((row.lower.clone(), row.lane, row.color)) {
+                            Some((lower, lane, color)) => (Some(lower), Some((lane, color))),
+                            None => (None, None),
+                        };
+                        let graph_cell = graph_paint::Cell {
+                            row,
+                            prev_lower,
+                            next_upper,
+                            prev_node,
+                            trunk: trunk.filter(|_| history.head_row.is_some_and(|h| ix as u32 >= h)),
+                            is_head: history.head_row == Some(ix as u32),
+                            ring: if is_sel(ix) { theme::selection().into() } else { theme::bg().into() },
+                        };
                         let id = history.ids[ix];
                         let s = repo.summary(id);
                         let is_head = history.head_row == Some(ix as u32);
                         let chips = history.labels.get(&(ix as u32)).map(|l| chips(l, head_branch.as_deref())).unwrap_or_default();
                         let is_stash = history.is_stash(ix);
                         let dim = history.head_row.is_some() && !history.is_on_head(ix) && !is_stash;
-                        commit_row(ix, id, s, chips, dim, graph_row, cols, graph_w, is_head, is_sel(ix), now, cx)
+                        commit_row(ix, id, s, chips, dim, graph_cell, cols, graph_w, is_head, is_sel(ix), now, cx)
                     })
                     .collect()
             }),
@@ -2003,21 +2055,15 @@ impl RepoView {
         };
 
         // Drag handle on the top edge resizes the inspector.
-        let resize = div()
-            .id("inspector-resize")
-            .h(px(5.))
-            .w_full()
-            .flex_shrink_0()
-            .cursor(CursorStyle::ResizeUpDown)
-            .bg(theme::border())
-            .hover(|s| s.bg(theme::accent()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    this.drag = Some(Drag::Inspector { start_y: f32::from(ev.position.y), start_h: this.inspector_h });
-                    cx.stop_propagation();
-                }),
-            );
+        let resize = splitter(
+            "inspector-resize",
+            false,
+            true,
+            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.drag = Some(Drag::Inspector { start_y: f32::from(ev.position.y), start_h: this.inspector_h });
+                cx.stop_propagation();
+            }),
+        );
 
         div()
             .flex()
@@ -2052,7 +2098,7 @@ impl RepoView {
                 .rounded_md()
                 .text_sm()
                 .border_1()
-                .when(primary, |d| d.bg(theme::accent()).border_color(theme::accent()).text_color(gpui::white()))
+                .when(primary, |d| d.bg(theme::accent()).border_color(theme::accent()).text_color(theme::on_accent()))
                 .when(!primary, |d| d.bg(theme::bg()).border_color(theme::border()))
                 .when(busy, |d| d.opacity(0.5))
                 .when(!busy, |d| {
@@ -2318,6 +2364,12 @@ impl RepoView {
                                     .child(div().w(px(10.)).text_xs().text_color(theme::text_muted()).child(if *collapsed { "▸" } else { "▾" }))
                                     .child(svg().path(icons::FOLDER).size(px(14.)).flex_shrink_0().text_color(theme::text_muted()))
                                     .child(div().min_w_0().truncate().child(name.clone()))
+                                    .on_mouse_down(MouseButton::Right, {
+                                        let dir = path.clone();
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            this.open_menu(MenuTarget::Path(dir.clone()), ev, cx)
+                                        })
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.code_collapsed.remove(&key) {
                                             this.code_collapsed.insert(key.clone());
@@ -2341,6 +2393,12 @@ impl RepoView {
                                             .child(f.kind.letter()),
                                     )
                                     .child(div().min_w_0().text_ellipsis_start().whitespace_nowrap().overflow_hidden().child(name.clone()))
+                                    .on_mouse_down(MouseButton::Right, {
+                                        let path = f.path.clone();
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                            this.open_menu(MenuTarget::Path(path.clone()), ev, cx)
+                                        })
+                                    })
                                     .on_click(cx.listener(move |this, _, _, cx| this.select_file(ix, cx)))
                             }
                         }
@@ -2374,21 +2432,15 @@ impl RepoView {
             .h_full()
             .child(list_header)
             .child(file_list);
-        let divider = div()
-            .id("code-divider")
-            .w(px(5.))
-            .h_full()
-            .flex_shrink_0()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .bg(theme::border())
-            .hover(|s| s.bg(theme::accent()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.drag = Some(Drag::CodeFiles { start_x: f32::from(ev.position.x), start_w: this.code_files_w });
-                }),
-            );
+        let divider = splitter(
+            "code-divider",
+            true,
+            true,
+            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.drag = Some(Drag::CodeFiles { start_x: f32::from(ev.position.x), start_w: this.code_files_w });
+            }),
+        );
 
         let right = div().flex().flex_col().flex_1().min_w_0().h_full().child(self.code_view.clone());
 
@@ -2406,21 +2458,20 @@ fn avatar(name: &str, email: &str, size: f32, cx: &App) -> AnyElement {
 }
 
 fn letter_avatar(name: &str, size: f32) -> impl IntoElement {
-    const COLORS: [u32; 10] =
-        [0x5b8def, 0xe8765c, 0x3fa66b, 0xa167d9, 0xe0a33a, 0x2fa3b5, 0xd65a8a, 0x7a8f2e, 0x6a7bd1, 0xc2703d];
     let hash = name.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
     let letter = name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    let (fill, ink) = theme::avatar(hash);
     div()
         .flex_shrink_0()
         .size(px(size))
         .rounded_full()
-        .bg(gpui::rgb(COLORS[hash as usize % COLORS.len()]))
+        .bg(fill)
         .flex()
         .items_center()
         .justify_center()
-        .text_color(gpui::white())
+        .text_color(ink)
         .text_size(px(size * 0.55))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(FontWeight::SEMIBOLD)
         .child(letter)
 }
 
@@ -2470,11 +2521,11 @@ fn chips(labels: &[RefLabel], head_branch: Option<&str>) -> Vec<Chip> {
 
 fn chip_el(c: &Chip) -> impl IntoElement {
     let (bg, border, fg) = match c.kind {
-        RefKind::Local => (theme::label_local(), theme::label_local_border(), theme::label_local_fg()),
-        RefKind::Remote => (theme::label_remote(), theme::label_remote_border(), theme::label_remote_fg()),
-        RefKind::Tag => (theme::label_tag(), theme::label_tag_border(), theme::text()),
-        RefKind::Head => (theme::label_head(), theme::label_head_border(), theme::text()),
-        RefKind::Stash => (theme::label_stash(), theme::label_stash_border(), theme::label_stash_fg()),
+        RefKind::Local => theme::chip_local(),
+        RefKind::Remote => theme::chip_remote(),
+        RefKind::Tag => theme::chip_tag(),
+        RefKind::Head => theme::chip_head(),
+        RefKind::Stash => theme::chip_stash(),
     };
     let small_icon = |path: &'static str, color: gpui::Rgba| svg().path(path).size(px(11.)).flex_shrink_0().text_color(color);
     div()
@@ -2483,16 +2534,17 @@ fn chip_el(c: &Chip) -> impl IntoElement {
         .items_center()
         .gap(px(3.))
         .h(px(17.))
-        .px(px(5.))
-        .rounded_sm()
+        .px(px(6.))
+        .rounded(px(4.))
         .border_1()
         .border_color(border)
         .bg(bg)
         .text_xs()
-        .text_color(theme::text())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(fg)
         // Icons sit left of the name: remote (in sync) first, then current branch.
-        .when(c.synced_with.is_some(), |d| d.child(small_icon(icons::CLOUD, theme::label_remote_fg())))
-        .when(c.current, |d| d.font_weight(FontWeight::MEDIUM).child(small_icon(icons::CURRENT, fg)))
+        .when(c.synced_with.is_some(), |d| d.child(small_icon(icons::CLOUD, fg)))
+        .when(c.current, |d| d.child(small_icon(icons::CURRENT, fg)))
         .when(c.kind == RefKind::Stash, |d| d.child(small_icon(icons::STASH, fg)))
         .child(c.name.clone())
 }
@@ -2530,23 +2582,52 @@ fn header_cell(col: Col, width: f32, label: &'static str, handle_right: bool, cx
         .child(handle)
 }
 
-fn section_header(key: &'static str, title: String, collapsed: bool, cx: &mut Context<RepoView>) -> impl IntoElement {
+fn section_header(key: &'static str, title: &'static str, count: usize, collapsed: bool, cx: &mut Context<RepoView>) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("section-{key}")))
         .flex()
+        .flex_shrink_0()
         .items_center()
-        .gap_1()
-        .px_2()
-        .pt_3()
-        .pb_1()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
+        .gap(px(SIDE_GAP))
+        .px(px(SIDE_PAD))
+        .pt(px(14.))
+        .pb(px(4.))
+        .text_size(px(11.))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme::text_muted())
         .cursor_pointer()
         .hover(|s| s.text_color(theme::text()))
-        .child(div().w(px(12.)).flex().justify_center().child(if collapsed { "▸" } else { "▾" }))
+        .child(
+            svg()
+                .path(if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN })
+                .size(px(10.))
+                .flex_shrink_0()
+                .mx(px(3.))
+                .text_color(theme::text_dim()),
+        )
         .child(title)
+        .child(div().font_weight(FontWeight::NORMAL).text_color(theme::text_dim()).child(count.to_string()))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(key, cx)))
+}
+
+/// Sidebar geometry: the list is inset from the edges, every row pads its content
+/// by the same amount and keeps a 16px leading column, so icons, chevrons and
+/// names line up in two straight columns.
+const SIDE_INSET: f32 = 8.0;
+const SIDE_PAD: f32 = 8.0;
+const SIDE_GAP: f32 = 8.0;
+
+fn side_row(id: SharedString) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(SIDE_GAP))
+        .h(px(26.))
+        .px(px(SIDE_PAD))
+        .rounded(px(6.))
+        .cursor_pointer()
 }
 
 /// `On develop: WIP …` → `WIP …` (the branch is noise in a short list).
@@ -2565,26 +2646,57 @@ fn nav_button(
     active: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .id(id)
-        .mx_2()
-        .px_2()
+    side_row(id.into())
         .h(px(30.))
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded_md()
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme::selection()).font_weight(FontWeight::MEDIUM))
+        .when(active, |d| d.bg(theme::selection()).font_weight(FontWeight::MEDIUM).text_color(theme::text()))
         .when(!active, |d| d.hover(|s| s.bg(theme::hover())))
-        .child(icon(icon_path, if active { theme::accent() } else { theme::text() }))
-        .child(div().flex_1().child(label))
+        .child(icon(icon_path, if active { theme::accent() } else { theme::text_soft() }))
+        .child(div().flex_1().min_w_0().truncate().child(label))
         .when_some(badge, |d, n| {
             d.child(
-                div().px_1p5().rounded_full().text_xs().text_color(gpui::white()).bg(theme::accent()).child(n.to_string()),
+                div()
+                    .flex_shrink_0()
+                    .h(px(18.))
+                    .min_w(px(18.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme::on_accent())
+                    .bg(theme::accent())
+                    .child(n.to_string()),
             )
         })
         .on_click(on_click)
+}
+
+/// A pane splitter: a hairline (or nothing, when the pane already has a border)
+/// that takes at most 1px of layout. The 5px grab area reaches back over the
+/// pane before it, which is painted earlier, so the grab is always on top.
+pub fn splitter(
+    id: &'static str,
+    left_right: bool,
+    line: bool,
+    on_down: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let size = if line { px(1.) } else { px(0.) };
+    let grab = div()
+        .id(id)
+        .absolute()
+        .when(left_right, |d| d.top_0().bottom_0().right_0().w(px(5.)).cursor(CursorStyle::ResizeLeftRight))
+        .when(!left_right, |d| d.left_0().right_0().bottom_0().h(px(5.)).cursor(CursorStyle::ResizeUpDown))
+        .hover(|s| s.bg(gpui::Hsla::from(theme::accent()).opacity(0.3)))
+        .on_mouse_down(MouseButton::Left, on_down);
+    div()
+        .relative()
+        .flex_shrink_0()
+        .when(left_right, |d| d.w(size).h_full())
+        .when(!left_right, |d| d.h(size).w_full())
+        .when(line, |d| d.bg(theme::border()))
+        .child(grab)
 }
 
 fn icon(path: &'static str, color: impl Into<gpui::Hsla>) -> impl IntoElement {
@@ -2600,15 +2712,15 @@ impl Render for Tooltip {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(gpui::rgb(0x2b2d30))
+            .bg(theme::text())
             .text_xs()
-            .text_color(gpui::white())
+            .text_color(theme::on_accent())
             .shadow_md()
             .child(self.0)
     }
 }
 
-fn tooltip(text: &'static str, cx: &mut App) -> gpui::AnyView {
+pub fn tooltip(text: &'static str, cx: &mut App) -> gpui::AnyView {
     cx.new(|_| Tooltip(text)).into()
 }
 
@@ -2647,7 +2759,7 @@ fn toolbar_button(
                     .px_1p5()
                     .rounded_full()
                     .text_xs()
-                    .text_color(gpui::white())
+                    .text_color(theme::on_accent())
                     .bg(theme::accent())
                     .child(n.to_string()),
             )
@@ -2661,7 +2773,7 @@ fn commit_row(
     summary: Option<gitnamoo_core::CommitSummary>,
     chips: Vec<Chip>,
     dim: bool,
-    graph_row: gitnamoo_core::graph::GraphRow,
+    graph_cell: graph_paint::Cell,
     cols: Columns,
     graph_w: f32,
     is_head: bool,
@@ -2695,7 +2807,7 @@ fn commit_row(
         .cursor_pointer()
         .when(selected, |d| d.bg(theme::selection()))
         .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
-        .child(graph_paint::graph_cell(graph_row, graph_w, is_head))
+        .child(graph_paint::graph_cell(graph_cell, graph_w))
         .child(desc)
         .child(
             div()
@@ -2770,10 +2882,10 @@ pub(crate) fn diff_row_with(ix: usize, line: &DiffLine, text: AnyElement) -> Any
 pub(crate) fn change_color(kind: cli::ChangeKind) -> gpui::Rgba {
     use cli::ChangeKind::*;
     match kind {
-        Added | Untracked => gpui::rgb(0x2b8a3e),
+        Added | Untracked => theme::change_added(),
         Deleted => theme::danger(),
-        Renamed | Copied => theme::accent(),
-        _ => gpui::rgb(0xe67700),
+        Renamed | Copied => theme::change_renamed(),
+        _ => theme::change_modified(),
     }
 }
 
@@ -2845,46 +2957,28 @@ impl Render for RepoView {
                     .flex_1()
                     .min_h_0()
                     .when(self.sidebar_visible, |d| {
-                        d.child(self.render_sidebar(cx)).child(
-                            // Drag the sidebar's right edge to resize it.
-                            div()
-                                .id("sidebar-resize")
-                                .w(px(5.))
-                                .ml(px(-3.))
-                                .h_full()
-                                .flex_shrink_0()
-                                .cursor(CursorStyle::ResizeLeftRight)
-                                .hover(|s| s.bg(theme::accent()))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.drag =
-                                            Some(Drag::Sidebar { start_x: f32::from(ev.position.x), start_w: this.sidebar_w });
-                                    }),
-                                ),
-                        )
+                        // Drag the sidebar's right edge (its own border) to resize it.
+                        d.child(self.render_sidebar(cx)).child(splitter(
+                            "sidebar-resize",
+                            true,
+                            false,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.drag = Some(Drag::Sidebar { start_x: f32::from(ev.position.x), start_w: this.sidebar_w });
+                            }),
+                        ))
                     })
                     .child(main)
                     .when_some(self.terminal.clone().filter(|_| self.terminal_open), |d, panel| {
-                        d.child(
-                            div()
-                                .id("terminal-resize")
-                                .w(px(5.))
-                                .h_full()
-                                .flex_shrink_0()
-                                .cursor(CursorStyle::ResizeLeftRight)
-                                .bg(theme::border())
-                                .hover(|s| s.bg(theme::accent()))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.drag =
-                                            Some(Drag::Terminal { start_x: f32::from(ev.position.x), start_w: this.terminal_w });
-                                    }),
-                                ),
-                        )
+                        d.child(splitter(
+                            "terminal-resize",
+                            true,
+                            true,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.drag = Some(Drag::Terminal { start_x: f32::from(ev.position.x), start_w: this.terminal_w });
+                            }),
+                        ))
                         .child(div().w(px(self.terminal_w)).flex_shrink_0().h_full().child(panel))
                     }),
             )

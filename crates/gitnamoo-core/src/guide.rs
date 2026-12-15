@@ -202,7 +202,7 @@ pub fn explain(op: &str, log: &str) -> Guide {
             "같은 부분이 양쪽에서 바뀌어 Git이 자동으로 합치지 못했습니다. 지금까지의 작업은 그대로 남아 있습니다.",
             &[
                 "작업사항에서 충돌 표시(U)가 있는 파일을 열어 <<<<<<< ======= >>>>>>> 부분을 정리하세요.",
-                "정리한 파일을 스테이지한 뒤, 터미널에서 계속하세요 (예: git rebase --continue, git merge --continue).",
+                "정리한 파일을 준비한 뒤, 터미널에서 계속하세요 (예: git rebase --continue, git merge --continue).",
                 "처음 상태로 돌아가고 싶다면 취소 버튼을 누르세요.",
             ],
             &fixes,
@@ -225,7 +225,7 @@ pub fn explain(op: &str, log: &str) -> Guide {
         );
     }
     if has(&["nothing to commit"]) {
-        return Guide { info: true, ..g("커밋할 내용이 없어요", "스테이지된 변경 사항이 없습니다.", &[], &[Fix::ShowChanges]) };
+        return Guide { info: true, ..g("커밋할 내용이 없어요", "준비된 변경 사항이 없습니다.", &[], &[Fix::ShowChanges]) };
     }
     if has(&["already exists"]) {
         return g("같은 이름이 이미 있어요", "같은 이름의 브랜치나 태그가 이미 있습니다.", &["다른 이름을 사용하세요."], &[]);

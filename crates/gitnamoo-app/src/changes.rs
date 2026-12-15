@@ -318,7 +318,7 @@ impl ChangesView {
                     .spawn(async move {
                         use image_view::{missing, side};
                         let err = |e: anyhow::Error| format!("{e:#}");
-                        let (old_title, new_title) = if staged { ("마지막 커밋", "스테이지됨") } else { ("스테이지/커밋된 버전", "작업 폴더") };
+                        let (old_title, new_title) = if staged { ("마지막 커밋", "준비됨") } else { ("준비/커밋된 버전", "작업 폴더") };
                         let old = if untracked {
                             missing(old_title, "새 파일입니다")
                         } else if staged {
@@ -402,7 +402,7 @@ impl ChangesView {
                     }
                     Err(e) => {
                         let log = format!("{e:#}");
-                        let op = if committed { "커밋" } else { "스테이지" };
+                        let op = if committed { "커밋" } else { "준비" };
                         this.error = Some(gitnamoo_core::guide::explain(op, &log).title.into());
                         cx.emit(ChangesEvent::Problem { op, log });
                     }
@@ -430,7 +430,7 @@ impl ChangesView {
         let body = self.body.read(cx).text().trim_end().to_string();
         let message = if body.trim().is_empty() { summary.clone() } else { format!("{summary}\n\n{body}") };
         if self.staged.is_empty() {
-            self.error = Some("스테이지된 파일이 없습니다".into());
+            self.error = Some("준비된 파일이 없습니다".into());
             cx.notify();
             return;
         }
@@ -482,32 +482,35 @@ impl ChangesView {
         let pick = self.pick.clone();
         let busy = self.busy;
         let list_id: SharedString = if staged { "staged".into() } else { "unstaged".into() };
-        let title = if staged { "스테이지됨" } else { "스테이지 안 됨" };
+        let title = if staged { "준비됨" } else { "준비 안 됨" };
         let count = if staged { self.staged.len() } else { self.unstaged.len() };
         let picked: Vec<String> = pick.as_ref().filter(|p| p.staged == staged).map(|p| p.paths.clone()).unwrap_or_default();
 
         let header = div()
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .gap_2()
-            .h(px(30.))
-            .px_3()
+            .gap(px(6.))
+            .h(px(HEAD_H))
+            .pl(px(ROW_PAD))
+            .pr(px(8.))
             .bg(theme::sidebar_bg())
             .border_b_1()
             .border_color(theme::border())
-            .text_xs()
+            .text_size(px(11.))
             .child(
                 div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::text_muted())
-                    .child(format!("{title} ({count})")),
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child(title))
+                    .child(div().text_color(theme::text_dim()).child(count.to_string())),
             )
             .when(picked.len() > 1, |d| {
                 let label: SharedString =
-                    format!("{} ({})", if staged { "선택 항목 취소" } else { "선택 항목 스테이지" }, picked.len()).into();
+                    format!("{} ({})", if staged { "선택 항목 취소" } else { "선택 항목 준비" }, picked.len()).into();
                 let paths = picked.clone();
                 d.child(accent_button(
                     SharedString::from(format!("{list_id}-picked")),
@@ -519,7 +522,7 @@ impl ChangesView {
             .when(count > 0, |d| {
                 d.child(small_button(
                     SharedString::from(format!("{list_id}-all")),
-                    if staged { "모두 취소" } else { "모두 스테이지" },
+                    if staged { "모두 취소" } else { "모두 준비" },
                     busy,
                     cx.listener(move |this, _, window, cx| {
                         if staged {
@@ -529,7 +532,8 @@ impl ChangesView {
                         }
                     }),
                 ))
-            });
+            })
+            .when(!staged, |d| d.child(filetree::toggle("fv-changes", cx)));
 
         let scroll = if staged { &self.staged_scroll } else { &self.unstaged_scroll };
         let list = uniform_list(
@@ -539,32 +543,43 @@ impl ChangesView {
                 range
                     .map(|row| {
                         let r = &rows[row];
-                        let indent = px(12. + 16. * r.depth as f32);
+                        let indent = px(ROW_PAD - 2. + 16. * r.depth as f32);
                         let group = SharedString::from(format!("{}-{row}", if staged { "s" } else { "u" }));
                         let base = div()
                             .id(row)
                             .group(group.clone())
                             .w_full()
-                            .h(px(24.))
+                            .h(px(ROW_H))
                             .pl(indent)
-                            .pr_2()
+                            .pr(px(8.))
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .text_sm()
+                            .gap(px(8.))
+                            .text_size(px(13.))
+                            // A 2px left rule, coloured only on the focused file, so the
+                            // focused row's text doesn't shift.
+                            .border_l_2()
+                            .border_color(gpui::transparent_black())
                             .cursor_pointer();
                         match &r.kind {
                             RowKind::Dir { path, name, collapsed } => {
                                 let key = format!("{}{path}", if staged { "s:" } else { "u:" });
                                 let dir = path.clone();
                                 base.hover(|s| s.bg(theme::hover()))
-                                    .child(div().w(px(10.)).text_xs().text_color(theme::text_muted()).child(if *collapsed { "▸" } else { "▾" }))
+                                    .child(
+                                        svg()
+                                            .path(if *collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN })
+                                            .size(px(10.))
+                                            .mx(px(2.))
+                                            .flex_shrink_0()
+                                            .text_color(theme::text_dim()),
+                                    )
                                     .child(svg().path(icons::FOLDER).size(px(14.)).flex_shrink_0().text_color(theme::text_muted()))
                                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
                                     .child(hover_button(
                                         group,
                                         SharedString::from(format!("dirbtn-{staged}-{row}")),
-                                        if staged { "취소" } else { "스테이지" },
+                                        if staged { "취소" } else { "준비" },
                                         false,
                                         busy,
                                         cx.listener(move |this, _, window, cx| {
@@ -590,10 +605,11 @@ impl ChangesView {
                                 let p_btn = path.clone();
                                 base.when(is_sel, |d| d.bg(theme::selection()))
                                     .when(!is_sel, |d| d.hover(|s| s.bg(theme::hover())))
-                                    .when(is_primary, |d| d.border_l_2().border_color(theme::accent()))
+                                    .when(is_primary, |d| d.border_color(theme::accent()))
                                     .child(
                                         div()
                                             .w(px(14.))
+                                            .text_center()
                                             .flex_shrink_0()
                                             .font_family(theme::MONO)
                                             .text_xs()
@@ -612,7 +628,7 @@ impl ChangesView {
                                     .child(hover_button(
                                         group,
                                         SharedString::from(format!("btn-{staged}-{row}")),
-                                        if staged { "취소" } else { "스테이지" },
+                                        if staged { "취소" } else { "준비" },
                                         is_primary,
                                         busy,
                                         cx.listener(move |this, _, window, cx| {
@@ -663,10 +679,13 @@ pub fn small_button(
     div()
         .id(id)
         .flex_shrink_0()
-        .px_2()
-        .py(px(1.))
-        .rounded_sm()
-        .text_xs()
+        .h(px(22.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(5.))
+        .text_size(px(12.))
+        .text_color(theme::text_soft())
         .bg(theme::bg())
         .border_1()
         .border_color(theme::border())
@@ -686,16 +705,25 @@ fn accent_button(
     div()
         .id(id)
         .flex_shrink_0()
-        .px_2()
-        .py(px(1.))
-        .rounded_sm()
-        .text_xs()
-        .text_color(gpui::white())
+        .h(px(22.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .rounded(px(5.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme::on_accent())
         .bg(theme::accent())
         .when(disabled, |d| d.opacity(0.5))
         .when(!disabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(on_click))
         .child(label)
 }
+
+/// Work-tree layout: list headers and the diff header share one height, and
+/// file rows keep their status letter under the header's title.
+const HEAD_H: f32 = 34.0;
+const ROW_H: f32 = 26.0;
+const ROW_PAD: f32 = 12.0;
 
 impl Render for ChangesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -711,7 +739,7 @@ impl Render for ChangesView {
             .rounded_md()
             .text_sm()
             .font_weight(FontWeight::MEDIUM)
-            .text_color(gpui::white())
+            .text_color(theme::on_accent())
             .bg(theme::accent())
             .when(!can_commit, |d| d.opacity(0.4))
             .when(can_commit, |d| {
@@ -723,8 +751,8 @@ impl Render for ChangesView {
         let commit_box = div()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_3()
+            .gap(px(6.))
+            .p(px(12.))
             .flex_shrink_0()
             .border_t_1()
             .border_color(theme::border())
@@ -733,21 +761,11 @@ impl Render for ChangesView {
                 div()
                     .flex()
                     .items_start()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(self.title.clone()).child(self.body.clone()))
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(self.title.clone()).child(self.body.clone()))
                     .child(commit_button),
             )
             .when_some(self.error.clone(), |d, e| d.child(div().truncate().text_xs().text_color(theme::danger()).child(e)));
-
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .h(px(30.))
-            .px_3()
-            .border_b_1()
-            .border_color(theme::border())
-            .child(filetree::toggle("fv-changes", cx));
 
         let left = div()
             .flex()
@@ -755,58 +773,46 @@ impl Render for ChangesView {
             .w(px(self.left_w))
             .flex_shrink_0()
             .h_full()
-            .child(toolbar)
             .child(div().h(px(self.unstaged_h)).flex_shrink_0().child(self.file_list(false, cx)))
             .child(
-                div()
-                    .id("list-split")
-                    .h(px(5.))
-                    .w_full()
-                    .flex_shrink_0()
-                    .cursor(CursorStyle::ResizeUpDown)
-                    .bg(theme::border())
-                    .hover(|s| s.bg(theme::accent()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.split_drag = Some((f32::from(ev.position.y), this.unstaged_h));
-                        }),
-                    ),
+                crate::view::splitter(
+                    "list-split",
+                    false,
+                    true,
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.split_drag = Some((f32::from(ev.position.y), this.unstaged_h));
+                    }),
+                ),
             )
             .child(div().flex_1().min_h(px(60.)).child(self.file_list(true, cx)))
             .child(commit_box);
 
-        let divider = div()
-            .id("changes-divider")
-            .w(px(5.))
-            .h_full()
-            .flex_shrink_0()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .bg(theme::border())
-            .hover(|s| s.bg(theme::accent()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.panel_drag = Some((f32::from(ev.position.x), this.left_w));
-                }),
-            );
+        let divider = crate::view::splitter(
+            "changes-divider",
+            true,
+            true,
+            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.panel_drag = Some((f32::from(ev.position.x), this.left_w));
+            }),
+        );
 
         let diff = self.diff.clone();
         let header = self.pick.as_ref().map(|p| {
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
-                .gap_2()
-                .h(px(30.))
-                .px_3()
+                .gap(px(8.))
+                .h(px(HEAD_H))
+                .px(px(14.))
                 .border_b_1()
                 .border_color(theme::border())
                 .bg(theme::sidebar_bg())
                 .text_xs()
                 .child(div().font_weight(FontWeight::MEDIUM).truncate().child(p.primary.clone()))
-                .child(div().text_color(theme::text_muted()).child(if p.staged { "스테이지됨" } else { "작업 폴더" }))
+                .child(div().text_color(theme::text_muted()).child(if p.staged { "준비됨" } else { "작업 폴더" }))
                 .when(p.paths.len() > 1, |d| {
                     d.child(div().text_color(theme::text_muted()).child(format!("· {}개 선택됨", p.paths.len())))
                 })

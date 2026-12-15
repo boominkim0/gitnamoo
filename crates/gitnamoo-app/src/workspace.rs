@@ -12,7 +12,7 @@ use crate::picker::{Picked, Picker};
 use crate::code_view::{CodeMode, CodeSpec, CodeView, OpenInTab};
 use gpui::Focusable;
 use crate::view::RepoView;
-use crate::{CloseTab, NewTab, NextTab, OpenRepo, PrevTab, recent, theme};
+use crate::{CloseSettings, CloseTab, NewTab, NextTab, OpenRepo, OpenSettings, PrevTab, icons, recent, theme};
 
 pub const TAB_BAR_H: f32 = 38.0;
 /// Room for the macOS traffic-light buttons.
@@ -53,6 +53,8 @@ impl Render for DraggedTab {
 
 pub struct Workspace {
     focus: FocusHandle,
+    /// Focus for the settings dialog while it is open (Esc closes it).
+    settings: Option<FocusHandle>,
     tabs: Vec<Tab>,
     active: usize,
     tab_scroll: ScrollHandle,
@@ -60,7 +62,10 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(paths: Vec<PathBuf>, active: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this = Self { focus: cx.focus_handle(), tabs: Vec::new(), active: 0, tab_scroll: ScrollHandle::new() };
+        let mut this =
+            Self { focus: cx.focus_handle(), settings: None, tabs: Vec::new(), active: 0, tab_scroll: ScrollHandle::new() };
+        // Follow the system's light/dark switch when the theme is "시스템".
+        cx.observe_window_appearance(window, |_, window, _| window.refresh()).detach();
         if paths.is_empty() {
             this.push_picker(window, cx);
         } else {
@@ -332,11 +337,195 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
         )
         .child(drag("drag-right").flex_1().min_w(px(40.)))
+        .child(
+            div()
+                .id("settings-button")
+                .w(px(28.))
+                .h(px(26.))
+                .mr(px(8.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .when(self.settings.is_some(), |d| d.bg(theme::selection()))
+                .hover(|s| s.bg(theme::hover()))
+                .tooltip(|_, cx| crate::view::tooltip("설정 (⌘,)", cx))
+                .child(gpui::svg().path(icons::SETTINGS).size(px(16.)).text_color(theme::text_soft()))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))),
+        )
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        self.settings = Some(focus);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let focus = self.settings.clone()?;
+        let current = theme::mode(cx);
+        let row = |label: &'static str| {
+            div()
+                .flex()
+                .items_start()
+                .gap(px(16.))
+                .py(px(14.))
+                .border_t_1()
+                .border_color(theme::border())
+                .child(div().w(px(64.)).flex_shrink_0().pt(px(3.)).text_color(theme::text_muted()).child(label))
+        };
+
+        let mut modes = div().flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(theme::toolbar_bg());
+        for m in theme::Mode::ALL {
+            let active = m == current;
+            modes = modes.child(
+                div()
+                    .id(m.label())
+                    .h(px(26.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(theme::bg()).text_color(theme::text()).font_weight(FontWeight::MEDIUM).shadow_sm())
+                    .when(!active, |d| d.text_color(theme::text_muted()).hover(|s| s.text_color(theme::text())))
+                    .child(m.label())
+                    .on_click(move |_, _, cx| theme::set_mode(m, cx)),
+            );
+        }
+
+        let card = div()
+            .id("settings-card")
+            .track_focus(&focus)
+            .key_context("Settings")
+            .on_action(cx.listener(Self::close_settings))
+            .w(px(460.))
+            .flex()
+            .flex_col()
+            .px(px(22.))
+            .pt(px(18.))
+            .pb(px(8.))
+            .rounded(px(12.))
+            .bg(theme::bg())
+            .border_1()
+            .border_color(theme::border())
+            .shadow_lg()
+            .text_size(px(13.))
+            .text_color(theme::text())
+            // Clicks inside the card don't reach the backdrop.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().pb(px(6.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child("설정"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(14.))
+                    .pb(px(16.))
+                    .child(icons::logo_img(52.).border_1().border_color(theme::border()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("gitnamoo"))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_muted())
+                                    .child(format!("버전 {} · macOS용 가벼운 Git 클라이언트", env!("CARGO_PKG_VERSION"))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-close")
+                            .size(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_color(theme::text_muted())
+                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                            .child("✕")
+                            .on_click(cx.listener(|this, _, window, cx| this.close_settings(&CloseSettings, window, cx))),
+                    ),
+            )
+            .child(row("테마").child(modes))
+            .child(
+                row("업데이트").child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .pt(px(3.))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_color(theme::text_soft())
+                                .child("새 버전은 GitHub 페이지에서 받을 수 있어요. 받은 gitnamoo.app으로 바꿔 넣으면 업데이트됩니다."),
+                        )
+                        .child(
+                            div()
+                                .id("settings-releases")
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .self_start()
+                                .h(px(28.))
+                                .px(px(10.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(theme::border())
+                                .bg(theme::sidebar_bg())
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme::hover()))
+                                .child(gpui::svg().path(icons::OPEN_TAB).size(px(13.)).text_color(theme::accent()))
+                                .child(div().text_color(theme::text()).child("GitHub에서 새 버전 받기"))
+                                .on_click(|_, _, cx| cx.open_url(RELEASES_URL)),
+                        )
+                        .child(div().text_size(px(12.)).text_color(theme::text_muted()).child(RELEASES_URL.trim_start_matches("https://"))),
+                ),
+            );
+
+        Some(
+            gpui::deferred(
+                div()
+                    .id("settings-backdrop")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(theme::overlay())
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_settings(&CloseSettings, window, cx)))
+                    .child(card),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
     }
 }
 
+/// Where new versions are published.
+const RELEASES_URL: &str = "https://github.com/boominkim0/gitnamoo/releases";
+
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        theme::sync(window, cx);
         let body: AnyElement = match &self.tabs[self.active] {
             Tab::Picker(p, _) => p.clone().into_any_element(),
             Tab::Repo(v, _) => v.clone().into_any_element(),
@@ -350,6 +539,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::open_repo))
+            .on_action(cx.listener(Self::open_settings))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -357,6 +548,7 @@ impl Render for Workspace {
             .text_color(theme::text())
             .child(self.render_tab_bar(cx))
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.render_settings(cx))
     }
 }
 
