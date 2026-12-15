@@ -1,0 +1,144 @@
+//! gitnamoo — a lightweight native Git client for macOS.
+
+mod avatars;
+mod changes;
+mod code_view;
+mod filetree;
+mod graph_paint;
+mod input;
+mod icons;
+mod image_view;
+mod picker;
+mod recent;
+mod selection;
+mod terminal;
+mod terminal_panel;
+mod theme;
+mod view;
+mod workspace;
+
+use std::path::PathBuf;
+
+use gpui::{
+    App, AppContext, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    WindowOptions, actions, point, prelude::*, px, size,
+};
+use gpui_platform::application;
+
+actions!(
+    gitnamoo,
+    [SelectPrev, SelectNext, OpenRepo, Refresh, Fetch, Pull, Push, Stash, Quit, NewTab, CloseTab, NextTab, PrevTab, ShowChanges, ShowCommits, ToggleSidebar, CopyText, ToggleGravatar, ToggleTerminal]
+);
+
+fn main() {
+    // A path argument opens just that repository; otherwise restore the last tabs.
+    // `gitnamoo --code <repo> <commit> <file> [diff|split|before|after|current]`
+    // opens one file of a commit in a code tab.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let code = (args.first().map(String::as_str) == Some("--code")).then(|| code_view::spec_from_args(&args[1..]));
+    let code = match code {
+        Some(Ok(c)) => Some(c),
+        Some(Err(e)) => {
+            eprintln!("gitnamoo --code: {e:#}");
+            std::process::exit(2);
+        }
+        None => None,
+    };
+    let (paths, active): (Vec<PathBuf>, usize) = match (&code, std::env::args_os().nth(1)) {
+        (Some(_), _) => (Vec::new(), 0),
+        (None, Some(p)) => (vec![PathBuf::from(p)], 0),
+        (None, None) => recent::load_session(),
+    };
+
+    application().with_assets(icons::Assets).run(move |cx: &mut App| {
+        filetree::init(cx);
+        avatars::init(cx);
+        code_view::init(cx);
+        cx.on_action(|_: &ToggleGravatar, cx| avatars::toggle(cx));
+        cx.bind_keys(input::key_bindings());
+        cx.bind_keys(terminal::key_bindings());
+        cx.bind_keys(changes::key_bindings());
+        cx.bind_keys(code_view::key_bindings());
+        cx.bind_keys([
+            KeyBinding::new("cmd-1", ShowChanges, None),
+            KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
+            KeyBinding::new("ctrl-`", ToggleTerminal, None),
+            // ⌃` becomes ⌃₩ with the Korean input source, so also bind ⌘J.
+            KeyBinding::new("cmd-j", ToggleTerminal, None),
+            KeyBinding::new("cmd-c", CopyText, Some("RepoView")),
+            KeyBinding::new("cmd-2", ShowCommits, None),
+            KeyBinding::new("up", SelectPrev, Some("RepoView")),
+            KeyBinding::new("down", SelectNext, Some("RepoView")),
+            KeyBinding::new("cmd-o", OpenRepo, None),
+            KeyBinding::new("cmd-r", Refresh, None),
+            KeyBinding::new("cmd-shift-f", Fetch, None),
+            KeyBinding::new("cmd-shift-l", Pull, None),
+            KeyBinding::new("cmd-shift-p", Push, None),
+            KeyBinding::new("cmd-shift-s", Stash, None),
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-t", NewTab, None),
+            KeyBinding::new("cmd-w", CloseTab, None),
+            KeyBinding::new("cmd-shift-]", NextTab, None),
+            KeyBinding::new("cmd-shift-[", PrevTab, None),
+            KeyBinding::new("ctrl-tab", NextTab, None),
+            KeyBinding::new("ctrl-shift-tab", PrevTab, None),
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.set_menus([
+            Menu { name: "gitnamoo".into(), items: vec![MenuItem::action("gitnamoo 종료", Quit)], disabled: false },
+            Menu {
+                name: "저장소".into(),
+                items: vec![
+                    MenuItem::action("새 탭", NewTab),
+                    MenuItem::action("열기…", OpenRepo),
+                    MenuItem::action("탭 닫기", CloseTab),
+                    MenuItem::separator(),
+                    MenuItem::action("새로고침", Refresh),
+                    MenuItem::action("사이드바 보기/숨기기", ToggleSidebar),
+                    MenuItem::action("터미널 보기/숨기기", ToggleTerminal),
+                    MenuItem::action("Gravatar 프로필 사진 켜기/끄기", ToggleGravatar),
+                    MenuItem::separator(),
+                    MenuItem::action("최신화 (Fetch)", Fetch),
+                    MenuItem::action("받기 (Pull)", Pull),
+                    MenuItem::action("올리기 (Push)", Push),
+                    MenuItem::action("임시저장 (Stash)", Stash),
+                ],
+                disabled: false,
+            },
+        ]);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Tabs live in the titlebar: let the app (not AppKit) decide where a
+                // drag moves the window, so dragging a tab reorders it instead.
+                // Empty tab-bar space still moves/zooms the window (workspace.rs).
+                app_owns_titlebar_drag: true,
+                titlebar: Some(TitlebarOptions {
+                    title: Some("gitnamoo".into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.), px(12.))),
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                cx.new(|cx| {
+                    let mut ws = workspace::Workspace::new(paths, active, window, cx);
+                    if let Some((spec, mode)) = code {
+                        ws.open_code(spec, mode, window, cx);
+                    }
+                    ws
+                })
+            },
+        )
+        .detach_and_log_err(cx);
+        cx.activate(true);
+    });
+}

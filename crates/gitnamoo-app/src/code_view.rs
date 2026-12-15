@@ -1,0 +1,812 @@
+//! One changed file of a commit, shown as: unified diff, side-by-side
+//! comparison, the file before, the file after, or the file as it is now.
+//! Used inside the commit inspector and as its own workspace tab.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gitnamoo_core::ObjectId;
+use gitnamoo_core::cli::{self, ChangeKind, DiffLine, FileChange, FileDiff, LineKind, SplitRow};
+use gpui::{
+    AnyElement, App, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, ListHorizontalSizingBehavior, MouseButton, MouseMoveEvent, ParentElement, Render,
+    ScrollEvent, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, relative, uniform_list,
+};
+
+actions!(code_view, [SelectAllCode, CopyCode]);
+
+/// ⌘A / ⌃A select the whole visible file; ⌘C copies the selection.
+pub fn key_bindings() -> Vec<gpui::KeyBinding> {
+    use gpui::KeyBinding;
+    let c = Some("CodeView");
+    vec![
+        KeyBinding::new("cmd-a", SelectAllCode, c),
+        KeyBinding::new("ctrl-a", SelectAllCode, c),
+        KeyBinding::new("cmd-c", CopyCode, c),
+    ]
+}
+
+/// Approximate width of one Menlo glyph at `text_xs`, for the comparison's
+/// horizontal scroll limit.
+const CHAR_W: f32 = 7.3;
+const NUM_W: f32 = 48.0;
+
+use crate::selection::{Doc, SelectHost, Selection};
+use crate::view::DIFF_ROW_H;
+use crate::{image_view, recent, theme};
+
+/// Files larger than this are not loaded in the before/after/current views.
+const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CodeMode {
+    Diff,
+    Split,
+    Before,
+    After,
+    Current,
+}
+
+impl CodeMode {
+    const ALL: [CodeMode; 5] = [CodeMode::Diff, CodeMode::Split, CodeMode::Before, CodeMode::After, CodeMode::Current];
+
+    fn label(self) -> &'static str {
+        match self {
+            CodeMode::Diff => "변경",
+            CodeMode::Split => "비교",
+            CodeMode::Before => "수정 전",
+            CodeMode::After => "수정 후",
+            CodeMode::Current => "현재 파일",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            CodeMode::Diff => "diff",
+            CodeMode::Split => "split",
+            CodeMode::Before => "before",
+            CodeMode::After => "after",
+            CodeMode::Current => "current",
+        }
+    }
+
+    fn from_key(k: &str) -> Self {
+        Self::ALL.into_iter().find(|m| m.key() == k).unwrap_or(CodeMode::Diff)
+    }
+}
+
+/// Which file of which commit to show.
+#[derive(Clone, Debug)]
+pub struct CodeSpec {
+    pub workdir: PathBuf,
+    pub commit: ObjectId,
+    pub parent: Option<ObjectId>,
+    pub file: FileChange,
+}
+
+impl CodeSpec {
+    pub fn title(&self) -> String {
+        let name = self.file.path.rsplit('/').next().unwrap_or(&self.file.path);
+        format!("{name} @ {}", self.commit.to_hex_with_len(7))
+    }
+}
+
+/// Parse `<repo> <commit> <file> [mode]` for `gitnamoo --code`.
+pub fn spec_from_args(args: &[String]) -> anyhow::Result<(CodeSpec, CodeMode)> {
+    let [repo, rev, path, rest @ ..] = args else { anyhow::bail!("사용법: --code <저장소> <커밋> <파일> [diff|split|before|after|current]") };
+    let r = gitnamoo_core::Repo::open(repo)?;
+    let workdir = r.workdir().to_path_buf();
+    let out = std::process::Command::new("git").current_dir(&workdir).args(["rev-parse", &format!("{rev}^{{commit}}")]).output()?;
+    let commit = ObjectId::from_hex(String::from_utf8_lossy(&out.stdout).trim().as_bytes())?;
+    let parent = r.detail(commit)?.parents.first().copied();
+    let file = cli::commit_files(&workdir, commit, parent)?
+        .into_iter()
+        .find(|f| f.path == *path)
+        .unwrap_or(FileChange { kind: ChangeKind::Modified, path: path.clone(), old_path: None });
+    let mode = rest.first().map_or(CodeMode::Diff, |m| CodeMode::from_key(m));
+    Ok((CodeSpec { workdir, commit, parent, file }, mode))
+}
+
+/// Ask the workspace to open this file in a tab of its own.
+pub struct OpenInTab(pub CodeSpec, pub CodeMode);
+
+/// Background colour of a line in a whole-file view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mark {
+    None,
+    /// Removed or changed by the commit (수정 전).
+    Removed,
+    /// Added or changed by the commit (수정 후 / 현재 파일).
+    Added,
+    /// Changed after the commit (현재 파일 only).
+    Later,
+}
+
+/// The view mode is one app-wide setting: every inspector and code tab uses it.
+struct ModeSetting(CodeMode);
+impl gpui::Global for ModeSetting {}
+
+pub fn init(cx: &mut App) {
+    let mode = recent::load_layout().get("code_mode").map_or(CodeMode::Diff, |k| CodeMode::from_key(k));
+    cx.set_global(ModeSetting(mode));
+}
+
+fn global_mode(cx: &App) -> CodeMode {
+    cx.try_global::<ModeSetting>().map_or(CodeMode::Diff, |m| m.0)
+}
+
+pub fn set_global_mode(mode: CodeMode, cx: &mut App) {
+    cx.set_global(ModeSetting(mode));
+    recent::save_layout(&[("code_mode", mode.key().to_string())]);
+}
+
+/// Loaded content for the current mode.
+enum Body {
+    Loading,
+    /// Diff lines, or a whole file with per-line marks.
+    Lines(Arc<FileDiff>, Option<Arc<[Mark]>>),
+    Split(Arc<Vec<SplitRow>>),
+    /// Image file: previews side by side.
+    Images(Vec<image_view::Side>),
+    Message(SharedString),
+}
+
+pub struct CodeView {
+    spec: Option<CodeSpec>,
+    mode: CodeMode,
+    /// Shown as its own tab (larger header, no "open in tab" button).
+    standalone: bool,
+    body: Body,
+    diff: Option<Arc<FileDiff>>,
+    generation: u64,
+    scroll: UniformListScrollHandle,
+    selection: Selection,
+    focus: FocusHandle,
+    /// Shared horizontal offset of both comparison columns.
+    split_x: f32,
+}
+
+impl EventEmitter<OpenInTab> for CodeView {}
+
+impl SelectHost for CodeView {
+    fn selection(&mut self) -> &mut Selection {
+        &mut self.selection
+    }
+}
+
+impl CodeView {
+    pub fn new(standalone: bool, cx: &mut Context<Self>) -> Self {
+        let scroll = UniformListScrollHandle::new();
+        let mode = global_mode(cx);
+        // Follow mode changes made in any other code view.
+        cx.observe_global::<ModeSetting>(|this, cx| {
+            let mode = global_mode(cx);
+            if mode != this.mode {
+                this.mode = mode;
+                this.load(cx);
+            }
+        })
+        .detach();
+        Self {
+            spec: None,
+            mode,
+            standalone,
+            body: Body::Message("".into()),
+            diff: None,
+            generation: 0,
+            selection: Selection::new(scroll.clone(), DIFF_ROW_H),
+            scroll,
+            focus: cx.focus_handle(),
+            split_x: 0.0,
+        }
+    }
+
+    pub fn with_spec(mut self, spec: CodeSpec, mode: CodeMode, cx: &mut Context<Self>) -> Self {
+        if mode != global_mode(cx) {
+            set_global_mode(mode, cx);
+        }
+        self.mode = mode;
+        self.set_spec(Some(spec), cx);
+        self
+    }
+
+    pub fn spec(&self) -> Option<&CodeSpec> {
+        self.spec.as_ref()
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.selection.selected_text()
+    }
+
+    pub fn set_spec(&mut self, spec: Option<CodeSpec>, cx: &mut Context<Self>) {
+        self.spec = spec;
+        self.diff = None;
+        self.load(cx);
+    }
+
+    fn set_mode(&mut self, mode: CodeMode, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        set_global_mode(mode, cx);
+        self.load(cx);
+    }
+
+    fn show(&mut self, body: Body) {
+        match &body {
+            Body::Lines(d, _) => self.selection.set_diff(d.clone()),
+            Body::Split(rows) => {
+                let side = |left: bool| -> Arc<[Box<str>]> {
+                    rows.iter()
+                        .map(|r| match r {
+                            SplitRow::Hunk(t) if left => t.clone(),
+                            SplitRow::Hunk(_) => "".into(),
+                            SplitRow::Lines { left: l, right: r } => {
+                                let s = if left { l } else { r };
+                                s.as_ref().map(|s| s.1.clone()).unwrap_or_else(|| "".into())
+                            }
+                        })
+                        .collect()
+                };
+                self.selection.set_docs([(Doc::SplitLeft, side(true)), (Doc::SplitRight, side(false))]);
+            }
+            _ => self.selection.set_docs([]),
+        }
+        // Whole-file views open at the first coloured line.
+        let first_mark = match &body {
+            Body::Lines(_, Some(marks)) => marks.iter().position(|m| *m != Mark::None),
+            _ => None,
+        };
+        self.body = body;
+        self.split_x = 0.0;
+        match first_mark {
+            Some(ix) => self.scroll.scroll_to_item_strict(ix, ScrollStrategy::Center),
+            None => self.scroll.scroll_to_item(0, ScrollStrategy::Top),
+        }
+    }
+
+    fn select_all(&mut self, _: &SelectAllCode, _: &mut Window, cx: &mut Context<Self>) {
+        let fallback = if matches!(self.body, Body::Split(_)) { Doc::SplitRight } else { Doc::Diff };
+        self.selection.select_all(fallback);
+        cx.notify();
+    }
+
+    fn copy(&mut self, _: &CopyCode, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.selection.selected_text() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
+        }
+    }
+
+    /// Horizontal wheel/trackpad movement scrolls both comparison columns together.
+    fn on_split_scroll(&mut self, ev: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let dx = f32::from(ev.delta.pixel_delta(window.line_height()).x);
+        if dx == 0.0 {
+            return;
+        }
+        let Body::Split(rows) = &self.body else { return };
+        let longest = rows
+            .iter()
+            .filter_map(|r| match r {
+                SplitRow::Lines { left, right } => Some(
+                    left.as_ref().map_or(0, |s| s.1.chars().count()).max(right.as_ref().map_or(0, |s| s.1.chars().count())),
+                ),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        let max = (longest as f32 * CHAR_W - 200.0).max(0.0);
+        self.split_x = (self.split_x - dx).clamp(0.0, max);
+        cx.notify();
+    }
+
+    /// Load what the current mode needs in the background.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let Some(spec) = self.spec.clone() else {
+            self.show(Body::Message("".into()));
+            cx.notify();
+            return;
+        };
+        let mode = self.mode;
+        let cached_diff = self.diff.clone();
+        self.show(Body::Loading);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { load_body(&spec, mode, cached_diff) }).await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                let (body, diff) = result;
+                if diff.is_some() {
+                    this.diff = diff;
+                }
+                this.show(body);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.drag_to(ev.position) {
+            cx.notify();
+        }
+    }
+}
+
+/// Runs off the UI thread. Returns the body and, if computed, the diff (cached
+/// so switching between 변경/비교 doesn't run git again).
+/// Image files are shown as pictures: 수정 전/후 side by side, or the one asked for.
+fn load_images(spec: &CodeSpec, mode: CodeMode, format: gpui::ImageFormat) -> Body {
+    use image_view::{missing, side};
+    let before = || match (spec.file.kind, spec.parent) {
+        (ChangeKind::Added, _) => missing("수정 전", "이 커밋에서 새로 추가된 이미지입니다"),
+        (_, None) => missing("수정 전", "첫 커밋입니다"),
+        (_, Some(p)) => {
+            let path = spec.file.old_path.as_deref().unwrap_or(&spec.file.path);
+            side("수정 전", format, cli::file_at(&spec.workdir, p, path).map_err(|e| format!("{e:#}")))
+        }
+    };
+    let after = || match spec.file.kind {
+        ChangeKind::Deleted => missing("수정 후", "이 커밋에서 삭제된 이미지입니다"),
+        _ => side("수정 후", format, cli::file_at(&spec.workdir, spec.commit, &spec.file.path).map_err(|e| format!("{e:#}"))),
+    };
+    let sides = match mode {
+        CodeMode::Before => vec![before()],
+        CodeMode::After => vec![after()],
+        CodeMode::Current => {
+            let p = spec.workdir.join(&spec.file.path);
+            vec![if p.exists() {
+                side("현재 파일", format, std::fs::read(&p).map_err(|e| e.to_string()))
+            } else {
+                missing("현재 파일", "지금 작업 폴더에는 이 파일이 없습니다")
+            }]
+        }
+        CodeMode::Diff | CodeMode::Split => vec![before(), after()],
+    };
+    Body::Images(sides)
+}
+
+fn load_body(spec: &CodeSpec, mode: CodeMode, cached: Option<Arc<FileDiff>>) -> (Body, Option<Arc<FileDiff>>) {
+    if let Some(format) = image_view::format_for(&spec.file.path) {
+        return (load_images(spec, mode, format), None);
+    }
+    let diff = || -> Result<Arc<FileDiff>, String> {
+        match &cached {
+            Some(d) => Ok(d.clone()),
+            None => cli::commit_file_diff(&spec.workdir, spec.commit, spec.parent, &spec.file)
+                .map(Arc::new)
+                .map_err(|e| format!("{e:#}")),
+        }
+    };
+    match mode {
+        CodeMode::Diff => match diff() {
+            Ok(d) if d.binary => (Body::Message("바이너리 파일입니다".into()), Some(d)),
+            Ok(d) => (Body::Lines(d.clone(), None), Some(d)),
+            Err(e) => (Body::Message(e.into()), None),
+        },
+        CodeMode::Split => match diff() {
+            Ok(d) if d.binary => (Body::Message("바이너리 파일입니다".into()), Some(d)),
+            Ok(d) => (Body::Split(Arc::new(cli::split_rows(&d))), Some(d)),
+            Err(e) => (Body::Message(e.into()), None),
+        },
+        CodeMode::Before => {
+            if spec.file.kind == ChangeKind::Added {
+                return (Body::Message("이 커밋에서 새로 추가된 파일이라 수정 전 내용이 없습니다".into()), None);
+            }
+            let Some(parent) = spec.parent else {
+                return (Body::Message("첫 커밋이라 수정 전 내용이 없습니다".into()), None);
+            };
+            let d = diff().ok();
+            let removed: HashSet<u32> =
+                d.iter().flat_map(|d| d.lines.iter()).filter(|l| l.kind == LineKind::Removed).filter_map(|l| l.old_no).collect();
+            let path = spec.file.old_path.as_deref().unwrap_or(&spec.file.path);
+            let bytes = cli::file_at(&spec.workdir, parent, path).map_err(|e| format!("{e:#}"));
+            (file_body(bytes, |n| if removed.contains(&n) { Mark::Removed } else { Mark::None }), d)
+        }
+        CodeMode::After => {
+            if spec.file.kind == ChangeKind::Deleted {
+                return (Body::Message("이 커밋에서 삭제된 파일이라 수정 후 내용이 없습니다".into()), None);
+            }
+            let d = diff().ok();
+            let added = added_lines(d.as_deref());
+            let bytes = cli::file_at(&spec.workdir, spec.commit, &spec.file.path).map_err(|e| format!("{e:#}"));
+            (file_body(bytes, |n| if added.contains(&n) { Mark::Added } else { Mark::None }), d)
+        }
+        CodeMode::Current => {
+            let p = spec.workdir.join(&spec.file.path);
+            if !p.exists() {
+                return (Body::Message("지금 작업 폴더에는 이 파일이 없습니다".into()), None);
+            }
+            let d = diff().ok();
+            let added = added_lines(d.as_deref());
+            let bytes = std::fs::read(&p).map_err(|e| e.to_string());
+            // Map each current line back to its line in the commit's version:
+            // unchanged lines keep the commit's colour, lines edited since are `Later`.
+            let since = cli::worktree_vs_commit(&spec.workdir, spec.commit, &spec.file.path).ok();
+            let marks: Option<std::collections::HashMap<u32, Mark>> = since.filter(|s| !s.lines.is_empty()).map(|s| {
+                s.lines
+                    .iter()
+                    .filter_map(|l| match l.kind {
+                        LineKind::Added => Some((l.new_no?, Mark::Later)),
+                        LineKind::Context => {
+                            let m = if l.old_no.is_some_and(|o| added.contains(&o)) { Mark::Added } else { Mark::None };
+                            Some((l.new_no?, m))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            let body = match marks {
+                // Same as the commit's version: colour like 수정 후.
+                None => file_body(bytes, |n| if added.contains(&n) { Mark::Added } else { Mark::None }),
+                Some(m) => file_body(bytes, |n| m.get(&n).copied().unwrap_or(Mark::None)),
+            };
+            (body, d)
+        }
+    }
+}
+
+fn added_lines(d: Option<&FileDiff>) -> HashSet<u32> {
+    d.iter().flat_map(|d| d.lines.iter()).filter(|l| l.kind == LineKind::Added).filter_map(|l| l.new_no).collect()
+}
+
+/// Whole-file text as numbered lines (reusing the diff line type).
+fn file_body(bytes: Result<Vec<u8>, String>, mark: impl Fn(u32) -> Mark) -> Body {
+    let bytes = match bytes {
+        Ok(b) => b,
+        Err(e) => return Body::Message(e.into()),
+    };
+    if bytes.len() > MAX_FILE_BYTES {
+        return Body::Message(format!("파일이 너무 커서 표시하지 않습니다 ({} MB)", bytes.len() / (1024 * 1024)).into());
+    }
+    if bytes.iter().take(8000).any(|b| *b == 0) {
+        return Body::Message("바이너리 파일입니다".into());
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<DiffLine> = text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| DiffLine { kind: LineKind::Context, old_no: None, new_no: Some(i as u32 + 1), text: l.replace('\t', "    ").into() })
+        .collect();
+    let marks: Arc<[Mark]> = (1..=lines.len() as u32).map(mark).collect();
+    Body::Lines(Arc::new(FileDiff { lines, truncated: false, binary: false }), Some(marks))
+}
+
+/// What the colours mean in the current mode.
+fn legend(mode: CodeMode) -> impl IntoElement {
+    let chip = |color: gpui::Rgba, label: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().size(px(10.)).rounded_sm().bg(color).border_1().border_color(theme::border()))
+            .child(label)
+    };
+    let mut d = div().flex().items_center().gap_3().text_xs().text_color(theme::text_muted()).flex_shrink_0();
+    match mode {
+        CodeMode::Before => d = d.child(chip(theme::diff_removed_bg(), "이 커밋에서 지워지거나 바뀐 줄")),
+        CodeMode::After => d = d.child(chip(theme::diff_added_bg(), "이 커밋에서 추가되거나 바뀐 줄")),
+        CodeMode::Current => {
+            d = d.child(chip(theme::diff_added_bg(), "이 커밋에서 추가")).child(chip(gpui::rgb(0xfdf1dc), "커밋 이후 바뀐 줄"))
+        }
+        _ => {}
+    }
+    d
+}
+
+/// One code row: line number column(s), +/- sign for diffs, then the text,
+/// which is never clipped so the list can scroll sideways.
+fn code_row(ix: usize, line: &DiffLine, text: AnyElement, mark: Option<Mark>) -> AnyElement {
+    let whole_file = mark.is_some();
+    let bg = match mark {
+        Some(Mark::Removed) => Some(theme::diff_removed_bg()),
+        Some(Mark::Added) => Some(theme::diff_added_bg()),
+        Some(Mark::Later) => Some(gpui::rgb(0xfdf1dc)),
+        Some(Mark::None) => None,
+        None => match line.kind {
+            LineKind::Added => Some(theme::diff_added_bg()),
+            LineKind::Removed => Some(theme::diff_removed_bg()),
+            LineKind::Hunk => Some(theme::diff_hunk_bg()),
+            _ => None,
+        },
+    };
+    let num = |n: Option<u32>| {
+        div()
+            .w(px(NUM_W))
+            .flex_shrink_0()
+            .pr_2()
+            .flex()
+            .justify_end()
+            .text_color(theme::text_muted())
+            .child(n.map(|n| n.to_string()).unwrap_or_default())
+    };
+    let sign = match line.kind {
+        LineKind::Added => "+",
+        LineKind::Removed => "-",
+        _ => " ",
+    };
+    div()
+        .id(ix)
+        .flex()
+        .min_w_full()
+        .h(px(DIFF_ROW_H))
+        .items_center()
+        .pr_4()
+        .font_family(theme::MONO)
+        .text_xs()
+        .whitespace_nowrap()
+        .when_some(bg, |d, bg| d.bg(bg))
+        .when(line.kind == LineKind::Hunk, |d| d.text_color(theme::text_muted()))
+        .when(!whole_file, |d| d.child(num(line.old_no)))
+        .child(num(line.new_no))
+        .when(!whole_file, |d| d.child(div().w(px(14.)).flex_shrink_0().child(sign)))
+        .child(div().flex_shrink_0().child(text))
+        .into_any_element()
+}
+
+/// One column of a comparison row: number + text shifted by the shared offset,
+/// clipped to exactly half the row so it never spills into the other side.
+fn split_side(number: Option<u32>, text: AnyElement, changed: bool, empty: bool, added: bool, offset: f32) -> AnyElement {
+    let bg = if empty {
+        Some(gpui::rgb(0xf6f6f7))
+    } else if changed && added {
+        Some(theme::diff_added_bg())
+    } else if changed {
+        Some(theme::diff_removed_bg())
+    } else {
+        None
+    };
+    div()
+        .flex()
+        .w(relative(0.5))
+        .flex_shrink_0()
+        .h_full()
+        .items_center()
+        .overflow_hidden()
+        .when_some(bg, |d, bg| d.bg(bg))
+        .child(
+            div()
+                .w(px(NUM_W))
+                .flex_shrink_0()
+                .pr_2()
+                .flex()
+                .justify_end()
+                .text_color(theme::text_muted())
+                .child(number.map(|n| n.to_string()).unwrap_or_default()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .child(div().flex_shrink_0().ml(px(-offset)).whitespace_nowrap().child(text)),
+        )
+        .into_any_element()
+}
+
+impl Render for CodeView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.selection.begin_frame();
+        let mut modes = div().flex().items_center().gap_px().p_px().rounded_md().bg(theme::toolbar_bg());
+        for m in CodeMode::ALL {
+            let active = m == self.mode;
+            modes = modes.child(
+                div()
+                    .id(m.key())
+                    .px_2p5()
+                    .py(px(2.))
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(theme::bg()).border_1().border_color(theme::border()).font_weight(FontWeight::MEDIUM))
+                    .when(!active, |d| d.text_color(theme::text_muted()).hover(|s| s.text_color(theme::text())))
+                    .child(m.label())
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_mode(m, cx))),
+            );
+        }
+        let path = self.spec.as_ref().map(|s| s.file.path.clone()).unwrap_or_default();
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .h(px(if self.standalone { 40. } else { 32. }))
+            .px_3()
+            .flex_shrink_0()
+            .border_b_1()
+            .border_color(theme::border())
+            .bg(theme::sidebar_bg())
+            .child(modes)
+            .child(legend(self.mode))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme::text_muted())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_start()
+                    .child(match &self.spec {
+                        Some(s) if self.standalone => format!("{} · {}", s.file.path, s.commit.to_hex_with_len(7)),
+                        _ => path,
+                    }),
+            )
+            .when(!self.standalone && self.spec.is_some(), |d| {
+                d.child(
+                    div()
+                        .id("open-in-tab")
+                        .px_2()
+                        .py(px(2.))
+                        .rounded_sm()
+                        .text_xs()
+                        .border_1()
+                        .border_color(theme::border())
+                        .bg(theme::bg())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme::hover()))
+                        .child("새 탭에서 보기 ↗")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(spec) = this.spec.clone() {
+                                cx.emit(OpenInTab(spec, this.mode));
+                            }
+                        })),
+                )
+            });
+
+        let body: AnyElement = match &self.body {
+            Body::Loading => div().p_3().text_sm().text_color(theme::text_muted()).child("불러오는 중…").into_any_element(),
+            Body::Images(sides) => image_view::preview(sides),
+            Body::Message(m) => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(theme::text_muted())
+                .child(m.clone())
+                .into_any_element(),
+            Body::Lines(lines, marks) => {
+                let lines = lines.clone();
+                let marks = marks.clone();
+                // The longest line sets the scrollable width.
+                let longest = lines.lines.iter().enumerate().max_by_key(|(_, l)| l.text.len()).map(|(i, _)| i);
+                uniform_list(
+                    "code-lines",
+                    lines.lines.len(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                        range
+                            .map(|ix| {
+                                let line = &lines.lines[ix];
+                                let text = this.selection.text(Doc::Diff, ix as u32, line.text.to_string(), cx);
+                                code_row(ix, line, text, marks.as_ref().map(|m| m[ix]))
+                            })
+                            .collect()
+                    }),
+                )
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .with_width_from_item(longest)
+                .track_scroll(&self.scroll)
+                .flex_1()
+                .into_any_element()
+            }
+            Body::Split(rows) => {
+                let rows = rows.clone();
+                let header = div()
+                    .flex()
+                    .h(px(24.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text_muted())
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(div().flex_1().px_3().flex().items_center().child("수정 전"))
+                    .child(div().w(px(1.)).h_full().bg(theme::border()))
+                    .child(div().flex_1().px_3().flex().items_center().child("수정 후"));
+                let offset = self.split_x;
+                let list = uniform_list(
+                    "code-split",
+                    rows.len(),
+                    cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                        range
+                            .map(|ix| {
+                                let base = div().id(ix).w_full().h(px(DIFF_ROW_H)).flex().font_family(theme::MONO).text_xs();
+                                let r = ix as u32;
+                                match &rows[ix] {
+                                    SplitRow::Hunk(t) => base
+                                        .items_center()
+                                        .pl(px(NUM_W))
+                                        .overflow_hidden()
+                                        .bg(theme::diff_hunk_bg())
+                                        .text_color(theme::text_muted())
+                                        .child(this.selection.text(Doc::SplitLeft, r, t.to_string(), cx)),
+                                    SplitRow::Lines { left, right } => {
+                                        let side = |s: &Option<(u32, Box<str>, bool)>, doc: Doc, added: bool, this: &mut CodeView, cx: &mut Context<CodeView>| {
+                                            let text = this.selection.text(doc, r, s.as_ref().map(|s| s.1.to_string()).unwrap_or_default(), cx);
+                                            split_side(s.as_ref().map(|s| s.0), text, s.as_ref().is_some_and(|s| s.2), s.is_none(), added, offset)
+                                        };
+                                        let l = side(left, Doc::SplitLeft, false, this, cx);
+                                        let rr = side(right, Doc::SplitRight, true, this, cx);
+                                        base.child(l).child(div().w(px(1.)).h_full().flex_shrink_0().bg(theme::border())).child(rr)
+                                    }
+                                }
+                            })
+                            .collect()
+                    }),
+                )
+                // Rows are exactly the list's width, so the list itself never scrolls
+                // sideways; this just stops horizontal swipes turning into vertical
+                // scrolling, and lets them reach `on_split_scroll`.
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .track_scroll(&self.scroll)
+                .flex_1();
+                div()
+                    .id("split-wrap")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .on_scroll(cx.listener(Self::on_split_scroll))
+                    .child(header)
+                    .child(list)
+                    .into_any_element()
+            }
+        };
+
+        div()
+            .key_context("CodeView")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::copy))
+            // Focus on any click (capture phase) so ⌘A/⌘C reach this view.
+            .capture_any_mouse_down(cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.selection.clear() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selection.end_drag()))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.selection.end_drag()))
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme::bg())
+            .text_color(theme::text())
+            .child(toolbar)
+            .child(body)
+    }
+}
+
+impl gpui::Focusable for CodeView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CodeMode;
+
+    #[test]
+    fn mode_keys_round_trip() {
+        for m in CodeMode::ALL {
+            assert_eq!(CodeMode::from_key(m.key()), m);
+        }
+        assert_eq!(CodeMode::from_key("before"), CodeMode::Before);
+        assert_eq!(CodeMode::from_key("nonsense"), CodeMode::Diff);
+    }
+}

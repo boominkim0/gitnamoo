@@ -1,0 +1,874 @@
+//! "작업사항" screen: unstaged / staged files, working-tree diff, and commit box.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::Result;
+use gitnamoo_core::cli::{self, FileDiff, StatusEntry};
+use gpui::{
+    App, ClickEvent, Context, CursorStyle, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, svg, uniform_list,
+};
+
+actions!(gitnamoo, [SelectAllFiles]);
+
+/// ⌘A / ⌃A select every file in the list that was last clicked.
+pub fn key_bindings() -> Vec<gpui::KeyBinding> {
+    let c = Some("ChangesView");
+    vec![gpui::KeyBinding::new("cmd-a", SelectAllFiles, c), gpui::KeyBinding::new("ctrl-a", SelectAllFiles, c)]
+}
+
+use crate::filetree::{self, Row, RowKind};
+use crate::input::{EnterPressed, TextInput};
+use crate::selection::{Doc, SelectHost, Selection};
+use crate::view::{DIFF_ROW_H, change_color, diff_row_with};
+use crate::{icons, image_view, recent, theme};
+
+pub enum ChangesEvent {
+    /// Number of changed paths after a status refresh.
+    Count(usize),
+    /// A commit was created; history must be reloaded.
+    Committed,
+    /// An operation failed: show the guidance panel.
+    Problem { op: &'static str, log: String },
+}
+
+/// Selected files in one list. `primary` is the file whose diff is shown.
+#[derive(Clone, Debug)]
+struct Pick {
+    staged: bool,
+    paths: Vec<String>,
+    primary: String,
+    /// Start of a shift-click range.
+    anchor: String,
+}
+
+impl Pick {
+    fn single(staged: bool, path: String) -> Self {
+        Self { staged, paths: vec![path.clone()], primary: path.clone(), anchor: path }
+    }
+    fn contains(&self, staged: bool, path: &str) -> bool {
+        self.staged == staged && self.paths.iter().any(|p| p == path)
+    }
+}
+
+pub struct ChangesView {
+    workdir: Option<PathBuf>,
+    entries: Arc<[StatusEntry]>,
+    /// Indices into `entries` for each list.
+    unstaged: Arc<[usize]>,
+    staged: Arc<[usize]>,
+    pick: Option<Pick>,
+    /// Collapsed folders in tree view, prefixed `u:` / `s:` per list.
+    collapsed: HashSet<String>,
+    diff: Arc<FileDiff>,
+    /// Set instead of `diff` when the selected file is an image.
+    images: Option<Vec<image_view::Side>>,
+    generation: u64,
+    busy: bool,
+    error: Option<SharedString>,
+    title: Entity<TextInput>,
+    body: Entity<TextInput>,
+    left_w: f32,
+    /// Height of the unstaged list; the staged list takes the rest.
+    unstaged_h: f32,
+    /// (pointer y, height) when the list divider drag started.
+    split_drag: Option<(f32, f32)>,
+    _subscriptions: Vec<Subscription>,
+    /// (pointer x, width) when the panel divider drag started.
+    panel_drag: Option<(f32, f32)>,
+    selection: Selection,
+    /// Focused when a file list is clicked, so ⌘A reaches this view.
+    focus: FocusHandle,
+    unstaged_scroll: UniformListScrollHandle,
+    staged_scroll: UniformListScrollHandle,
+    diff_scroll: UniformListScrollHandle,
+}
+
+impl EventEmitter<ChangesEvent> for ChangesView {}
+
+impl SelectHost for ChangesView {
+    fn selection(&mut self) -> &mut Selection {
+        &mut self.selection
+    }
+}
+
+impl ChangesView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let diff_scroll = UniformListScrollHandle::new();
+        let layout = recent::load_layout();
+        let num = |k: &str, d: f32| layout.get(k).and_then(|v| v.parse::<f32>().ok()).unwrap_or(d);
+        let title = cx.new(|cx| TextInput::new("메시지 (필수)", cx));
+        let body = cx.new(|cx| TextInput::new("설명 (선택) — Enter로 줄바꿈", cx).multiline(10));
+        // Enter in the summary moves on to the description.
+        let body_for_enter = body.clone();
+        let subscriptions = vec![cx.subscribe_in(&title, window, move |_, _, _: &EnterPressed, window, cx| {
+            body_for_enter.update(cx, |b, cx| b.focus(window, cx));
+        })];
+        Self {
+            workdir: None,
+            entries: Arc::from([]),
+            unstaged: Arc::from([]),
+            staged: Arc::from([]),
+            pick: None,
+            collapsed: HashSet::new(),
+            diff: Arc::new(FileDiff::default()),
+            images: None,
+            generation: 0,
+            busy: false,
+            error: None,
+            title,
+            body,
+            left_w: num("changes_left", 420.0),
+            unstaged_h: num("changes_unstaged_h", 220.0),
+            split_drag: None,
+            _subscriptions: subscriptions,
+            panel_drag: None,
+            selection: Selection::new(diff_scroll.clone(), DIFF_ROW_H),
+            focus: cx.focus_handle(),
+            unstaged_scroll: UniformListScrollHandle::new(),
+            staged_scroll: UniformListScrollHandle::new(),
+            diff_scroll,
+        }
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.selection.selected_text()
+    }
+
+    pub fn set_workdir(&mut self, workdir: PathBuf, cx: &mut Context<Self>) {
+        if self.workdir.as_ref() != Some(&workdir) {
+            self.pick = None;
+            self.collapsed.clear();
+            self.set_diff(FileDiff::default());
+        }
+        self.workdir = Some(workdir);
+        self.refresh(cx);
+    }
+
+    fn set_diff(&mut self, diff: FileDiff) {
+        self.images = None;
+        self.diff = Arc::new(diff);
+        self.selection.set_diff(self.diff.clone());
+    }
+
+    /// Re-read `git status` in the background.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let Some(workdir) = self.workdir.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { cli::status(&workdir) }).await;
+            this.update(cx, |this, cx| match res {
+                Ok(entries) => this.set_entries(entries, cx),
+                Err(e) => {
+                    this.error = Some(format!("{e:#}").into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_entries(&mut self, entries: Vec<StatusEntry>, cx: &mut Context<Self>) {
+        let unstaged: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].unstaged.is_some()).collect();
+        let staged: Vec<usize> = (0..entries.len()).filter(|&i| entries[i].staged.is_some()).collect();
+        cx.emit(ChangesEvent::Count(entries.len()));
+        self.entries = entries.into();
+        self.unstaged = unstaged.into();
+        self.staged = staged.into();
+
+        // Keep picked files that are still in their list; otherwise pick the first file.
+        if let Some(mut pick) = self.pick.take() {
+            pick.paths.retain(|p| self.entry(pick.staged, p).is_some());
+            if !pick.paths.is_empty() {
+                if !pick.paths.contains(&pick.primary) {
+                    pick.primary = pick.paths[0].clone();
+                }
+                let primary = pick.primary.clone();
+                let staged = pick.staged;
+                self.pick = Some(pick);
+                self.load_diff(staged, primary, cx);
+                cx.notify();
+                return;
+            }
+        }
+        let first = self.display_order(false, cx).first().map(|&i| (false, i)).or_else(|| {
+            self.display_order(true, cx).first().map(|&i| (true, i))
+        });
+        match first {
+            Some((staged, i)) => {
+                let path = self.entries[i].path.clone();
+                self.pick = Some(Pick::single(staged, path.clone()));
+                self.load_diff(staged, path, cx);
+            }
+            None => self.set_diff(FileDiff::default()),
+        }
+        cx.notify();
+    }
+
+    fn entry(&self, staged: bool, path: &str) -> Option<&StatusEntry> {
+        let list = if staged { &self.staged } else { &self.unstaged };
+        list.iter().map(|&i| &self.entries[i]).find(|e| e.path == path)
+    }
+
+    fn list_rows(&self, staged: bool, cx: &App) -> Vec<Row> {
+        let list = if staged { &self.staged } else { &self.unstaged };
+        let paths: Vec<(usize, &str)> = list.iter().map(|&i| (i, self.entries[i].path.as_str())).collect();
+        let prefix = if staged { "s:" } else { "u:" };
+        let collapsed: HashSet<String> =
+            self.collapsed.iter().filter_map(|c| c.strip_prefix(prefix)).map(str::to_string).collect();
+        filetree::rows(&paths, filetree::current(cx), &collapsed)
+    }
+
+    /// Entry indices of a list in the order they are shown.
+    fn display_order(&self, staged: bool, cx: &App) -> Vec<usize> {
+        filetree::file_order(&self.list_rows(staged, cx))
+    }
+
+    /// Handle a click on a file row: plain, ⌘/⌃ (toggle), ⇧ (range), double (stage/unstage).
+    /// Select every file in the active list (the one last clicked, else the unstaged list).
+    fn select_all_files(&mut self, _: &SelectAllFiles, _: &mut Window, cx: &mut Context<Self>) {
+        let staged = match &self.pick {
+            Some(p) => p.staged,
+            None => self.unstaged.is_empty(),
+        };
+        let order: Vec<String> = self.display_order(staged, cx).into_iter().map(|i| self.entries[i].path.clone()).collect();
+        if order.is_empty() {
+            return;
+        }
+        let primary = self
+            .pick
+            .as_ref()
+            .filter(|p| p.staged == staged && order.contains(&p.primary))
+            .map(|p| p.primary.clone())
+            .unwrap_or_else(|| order[0].clone());
+        let anchor = order[0].clone();
+        let reload = self.pick.as_ref().is_none_or(|p| p.staged != staged || p.primary != primary);
+        self.pick = Some(Pick { staged, paths: order, primary: primary.clone(), anchor });
+        if reload {
+            self.load_diff(staged, primary, cx);
+        }
+        cx.notify();
+    }
+
+    fn click_file(&mut self, staged: bool, path: String, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if ev.click_count() >= 2 {
+            let paths = match &self.pick {
+                Some(p) if p.contains(staged, &path) && p.paths.len() > 1 => p.paths.clone(),
+                _ => vec![path],
+            };
+            self.stage_paths(staged, paths, window, cx);
+            return;
+        }
+        let m = ev.modifiers();
+        let same_list = self.pick.as_ref().is_some_and(|p| p.staged == staged);
+        let pick = if (m.platform || m.control) && same_list {
+            let mut p = self.pick.clone().unwrap();
+            if let Some(i) = p.paths.iter().position(|x| *x == path) {
+                p.paths.remove(i);
+                if p.paths.is_empty() {
+                    Pick::single(staged, path)
+                } else {
+                    p.primary = p.paths.last().unwrap().clone();
+                    p
+                }
+            } else {
+                p.paths.push(path.clone());
+                p.primary = path.clone();
+                p.anchor = path;
+                p
+            }
+        } else if m.shift && same_list {
+            let mut p = self.pick.clone().unwrap();
+            let order: Vec<String> =
+                self.display_order(staged, cx).into_iter().map(|i| self.entries[i].path.clone()).collect();
+            let a = order.iter().position(|x| *x == p.anchor);
+            let b = order.iter().position(|x| *x == path);
+            if let (Some(a), Some(b)) = (a, b) {
+                p.paths = order[a.min(b)..=a.max(b)].to_vec();
+            } else {
+                p.paths = vec![path.clone()];
+            }
+            p.primary = path;
+            p
+        } else {
+            Pick::single(staged, path)
+        };
+        let primary = pick.primary.clone();
+        self.pick = Some(pick);
+        self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.load_diff(staged, primary, cx);
+        cx.notify();
+    }
+
+    fn load_diff(&mut self, staged: bool, path: String, cx: &mut Context<Self>) {
+        let Some(workdir) = self.workdir.clone() else { return };
+        let untracked = !staged && self.entry(false, &path).is_some_and(|e| e.unstaged == Some(cli::ChangeKind::Untracked));
+        self.generation += 1;
+        let generation = self.generation;
+        if let Some(format) = image_view::format_for(&path) {
+            // Image: show the previous version next to the new one.
+            cx.spawn(async move |this, cx| {
+                let sides = cx
+                    .background_executor()
+                    .spawn(async move {
+                        use image_view::{missing, side};
+                        let err = |e: anyhow::Error| format!("{e:#}");
+                        let (old_title, new_title) = if staged { ("마지막 커밋", "스테이지됨") } else { ("스테이지/커밋된 버전", "작업 폴더") };
+                        let old = if untracked {
+                            missing(old_title, "새 파일입니다")
+                        } else if staged {
+                            side(old_title, format, cli::file_at_head(&workdir, &path).map_err(err))
+                        } else {
+                            side(old_title, format, cli::file_in_index(&workdir, &path).map_err(err))
+                        };
+                        let new = if staged {
+                            side(new_title, format, cli::file_in_index(&workdir, &path).map_err(err))
+                        } else if workdir.join(&path).exists() {
+                            side(new_title, format, std::fs::read(workdir.join(&path)).map_err(|e| e.to_string()))
+                        } else {
+                            missing(new_title, "삭제된 파일입니다")
+                        };
+                        vec![old, new]
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this.generation == generation {
+                        this.set_diff(FileDiff::default());
+                        this.images = Some(sides);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { cli::working_diff(&workdir, &path, staged, untracked) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    match res {
+                        Ok(d) => this.set_diff(d),
+                        Err(e) => this.error = Some(format!("{e:#}").into()),
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Run a git operation, then refresh status (and history if it was a commit).
+    fn run(
+        &mut self,
+        op: impl FnOnce(&std::path::Path) -> Result<()> + Send + 'static,
+        committed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workdir) = self.workdir.clone() else { return };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let window_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { op(&workdir) }).await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        if committed {
+                            let (title, body) = (this.title.clone(), this.body.clone());
+                            window_handle
+                                .update(cx, |_, window, cx| {
+                                    title.update(cx, |i, cx| i.reset(window, cx));
+                                    body.update(cx, |i, cx| i.reset(window, cx));
+                                })
+                                .ok();
+                            cx.emit(ChangesEvent::Committed);
+                        }
+                    }
+                    Err(e) => {
+                        let log = format!("{e:#}");
+                        let op = if committed { "커밋" } else { "스테이지" };
+                        this.error = Some(gitnamoo_core::guide::explain(op, &log).title.into());
+                        cx.emit(ChangesEvent::Problem { op, log });
+                    }
+                }
+                this.refresh(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Stage (from the unstaged list) or unstage (from the staged list) `paths`.
+    fn stage_paths(&mut self, staged: bool, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if staged {
+            self.run(move |wd| cli::unstage(wd, &paths), false, window, cx);
+        } else {
+            self.run(move |wd| cli::stage(wd, &paths), false, window, cx);
+        }
+    }
+
+    /// Commit staged files. Only triggered by clicking the button.
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let summary = self.title.read(cx).text().trim().to_string();
+        let body = self.body.read(cx).text().trim_end().to_string();
+        let message = if body.trim().is_empty() { summary.clone() } else { format!("{summary}\n\n{body}") };
+        if self.staged.is_empty() {
+            self.error = Some("스테이지된 파일이 없습니다".into());
+            cx.notify();
+            return;
+        }
+        if summary.is_empty() {
+            self.error = Some("커밋 메시지를 입력해주세요".into());
+            let input = self.title.clone();
+            input.update(cx, |i, cx| i.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        self.run(move |wd| cli::commit(wd, &message), true, window, cx);
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((start_y, start_h)) = self.split_drag {
+            if !ev.dragging() {
+                self.end_drags(cx);
+                return;
+            }
+            let max = (f32::from(window.viewport_size().height) - 360.0).max(80.0);
+            self.unstaged_h = (start_h + f32::from(ev.position.y) - start_y).clamp(60.0, max);
+            cx.notify();
+        } else if let Some((start_x, start_w)) = self.panel_drag {
+            if !ev.dragging() {
+                self.end_drags(cx);
+                return;
+            }
+            self.left_w = (start_w + f32::from(ev.position.x) - start_x).clamp(240.0, 900.0);
+            cx.notify();
+        } else if self.selection.drag_to(ev.position) {
+            cx.notify();
+        }
+    }
+
+    fn end_drags(&mut self, cx: &mut Context<Self>) {
+        if self.panel_drag.take().is_some() || self.split_drag.take().is_some() {
+            recent::save_layout(&[
+                ("changes_left", self.left_w.to_string()),
+                ("changes_unstaged_h", self.unstaged_h.to_string()),
+            ]);
+            cx.notify();
+        }
+        self.selection.end_drag();
+    }
+
+    fn file_list(&self, staged: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let rows: Arc<[Row]> = self.list_rows(staged, cx).into();
+        let entries = self.entries.clone();
+        let pick = self.pick.clone();
+        let busy = self.busy;
+        let list_id: SharedString = if staged { "staged".into() } else { "unstaged".into() };
+        let title = if staged { "스테이지됨" } else { "스테이지 안 됨" };
+        let count = if staged { self.staged.len() } else { self.unstaged.len() };
+        let picked: Vec<String> = pick.as_ref().filter(|p| p.staged == staged).map(|p| p.paths.clone()).unwrap_or_default();
+
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(30.))
+            .px_3()
+            .bg(theme::sidebar_bg())
+            .border_b_1()
+            .border_color(theme::border())
+            .text_xs()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text_muted())
+                    .child(format!("{title} ({count})")),
+            )
+            .when(picked.len() > 1, |d| {
+                let label: SharedString =
+                    format!("{} ({})", if staged { "선택 항목 취소" } else { "선택 항목 스테이지" }, picked.len()).into();
+                let paths = picked.clone();
+                d.child(accent_button(
+                    SharedString::from(format!("{list_id}-picked")),
+                    label,
+                    busy,
+                    cx.listener(move |this, _, window, cx| this.stage_paths(staged, paths.clone(), window, cx)),
+                ))
+            })
+            .when(count > 0, |d| {
+                d.child(small_button(
+                    SharedString::from(format!("{list_id}-all")),
+                    if staged { "모두 취소" } else { "모두 스테이지" },
+                    busy,
+                    cx.listener(move |this, _, window, cx| {
+                        if staged {
+                            this.run(cli::unstage_all, false, window, cx);
+                        } else {
+                            this.run(cli::stage_all, false, window, cx);
+                        }
+                    }),
+                ))
+            });
+
+        let scroll = if staged { &self.staged_scroll } else { &self.unstaged_scroll };
+        let list = uniform_list(
+            list_id.clone(),
+            rows.len(),
+            cx.processor(move |_this, range: std::ops::Range<usize>, _w, cx| {
+                range
+                    .map(|row| {
+                        let r = &rows[row];
+                        let indent = px(12. + 16. * r.depth as f32);
+                        let group = SharedString::from(format!("{}-{row}", if staged { "s" } else { "u" }));
+                        let base = div()
+                            .id(row)
+                            .group(group.clone())
+                            .w_full()
+                            .h(px(24.))
+                            .pl(indent)
+                            .pr_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .cursor_pointer();
+                        match &r.kind {
+                            RowKind::Dir { path, name, collapsed } => {
+                                let key = format!("{}{path}", if staged { "s:" } else { "u:" });
+                                let dir = path.clone();
+                                base.hover(|s| s.bg(theme::hover()))
+                                    .child(div().w(px(10.)).text_xs().text_color(theme::text_muted()).child(if *collapsed { "▸" } else { "▾" }))
+                                    .child(svg().path(icons::FOLDER).size(px(14.)).flex_shrink_0().text_color(theme::text_muted()))
+                                    .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                    .child(hover_button(
+                                        group,
+                                        SharedString::from(format!("dirbtn-{staged}-{row}")),
+                                        if staged { "취소" } else { "스테이지" },
+                                        false,
+                                        busy,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.stage_paths(staged, vec![dir.clone()], window, cx);
+                                        }),
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.collapsed.remove(&key) {
+                                            this.collapsed.insert(key.clone());
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .into_any_element()
+                            }
+                            RowKind::File { ix, name } => {
+                                let e = &entries[*ix];
+                                let kind = if staged { e.staged } else { e.unstaged }.unwrap_or(cli::ChangeKind::Modified);
+                                let path = e.path.clone();
+                                let is_sel = pick.as_ref().is_some_and(|p| p.contains(staged, &path));
+                                let is_primary = is_sel && pick.as_ref().is_some_and(|p| p.primary == path);
+                                let p_click = path.clone();
+                                let p_btn = path.clone();
+                                base.when(is_sel, |d| d.bg(theme::selection()))
+                                    .when(!is_sel, |d| d.hover(|s| s.bg(theme::hover())))
+                                    .when(is_primary, |d| d.border_l_2().border_color(theme::accent()))
+                                    .child(
+                                        div()
+                                            .w(px(14.))
+                                            .flex_shrink_0()
+                                            .font_family(theme::MONO)
+                                            .text_xs()
+                                            .text_color(change_color(kind))
+                                            .child(kind.letter()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis_start()
+                                            .child(name.clone()),
+                                    )
+                                    .child(hover_button(
+                                        group,
+                                        SharedString::from(format!("btn-{staged}-{row}")),
+                                        if staged { "취소" } else { "스테이지" },
+                                        is_primary,
+                                        busy,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.stage_paths(staged, vec![p_btn.clone()], window, cx);
+                                        }),
+                                    ))
+                                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                                        this.click_file(staged, p_click.clone(), ev, window, cx)
+                                    }))
+                                    .into_any_element()
+                            }
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(scroll)
+        .flex_1();
+
+        div().flex().flex_col().size_full().child(header).child(list)
+    }
+}
+
+/// A row button that appears on hover (or always, when `visible`).
+fn hover_button(
+    group: SharedString,
+    id: SharedString,
+    label: &'static str,
+    visible: bool,
+    busy: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .invisible()
+        .when(visible, |d| d.visible())
+        .group_hover(group, |s| s.visible())
+        .child(small_button(id, label, busy, on_click))
+}
+
+pub fn small_button(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_2()
+        .py(px(1.))
+        .rounded_sm()
+        .text_xs()
+        .bg(theme::bg())
+        .border_1()
+        .border_color(theme::border())
+        .when(disabled, |d| d.opacity(0.5))
+        .when(!disabled, |d| {
+            d.cursor_pointer().hover(|s| s.bg(theme::hover())).active(|s| s.bg(theme::selection())).on_click(on_click)
+        })
+        .child(label.into())
+}
+
+fn accent_button(
+    id: SharedString,
+    label: SharedString,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .px_2()
+        .py(px(1.))
+        .rounded_sm()
+        .text_xs()
+        .text_color(gpui::white())
+        .bg(theme::accent())
+        .when(disabled, |d| d.opacity(0.5))
+        .when(!disabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(on_click))
+        .child(label)
+}
+
+impl Render for ChangesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.selection.begin_frame();
+        let can_commit = !self.staged.is_empty() && !self.busy;
+        let commit_button = div()
+            .id("commit-btn")
+            .flex_shrink_0()
+            .h(px(32.))
+            .px_4()
+            .flex()
+            .items_center()
+            .rounded_md()
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(gpui::white())
+            .bg(theme::accent())
+            .when(!can_commit, |d| d.opacity(0.4))
+            .when(can_commit, |d| {
+                d.cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
+            })
+            .child(format!("커밋 ({})", self.staged.len()));
+        let commit_box = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_3()
+            .flex_shrink_0()
+            .border_t_1()
+            .border_color(theme::border())
+            .bg(theme::sidebar_bg())
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(self.title.clone()).child(self.body.clone()))
+                    .child(commit_button),
+            )
+            .when_some(self.error.clone(), |d, e| d.child(div().truncate().text_xs().text_color(theme::danger()).child(e)));
+
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .h(px(30.))
+            .px_3()
+            .border_b_1()
+            .border_color(theme::border())
+            .child(filetree::toggle("fv-changes", cx));
+
+        let left = div()
+            .flex()
+            .flex_col()
+            .w(px(self.left_w))
+            .flex_shrink_0()
+            .h_full()
+            .child(toolbar)
+            .child(div().h(px(self.unstaged_h)).flex_shrink_0().child(self.file_list(false, cx)))
+            .child(
+                div()
+                    .id("list-split")
+                    .h(px(5.))
+                    .w_full()
+                    .flex_shrink_0()
+                    .cursor(CursorStyle::ResizeUpDown)
+                    .bg(theme::border())
+                    .hover(|s| s.bg(theme::accent()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.split_drag = Some((f32::from(ev.position.y), this.unstaged_h));
+                        }),
+                    ),
+            )
+            .child(div().flex_1().min_h(px(60.)).child(self.file_list(true, cx)))
+            .child(commit_box);
+
+        let divider = div()
+            .id("changes-divider")
+            .w(px(5.))
+            .h_full()
+            .flex_shrink_0()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .bg(theme::border())
+            .hover(|s| s.bg(theme::accent()))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.panel_drag = Some((f32::from(ev.position.x), this.left_w));
+                }),
+            );
+
+        let diff = self.diff.clone();
+        let header = self.pick.as_ref().map(|p| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .px_3()
+                .border_b_1()
+                .border_color(theme::border())
+                .bg(theme::sidebar_bg())
+                .text_xs()
+                .child(div().font_weight(FontWeight::MEDIUM).truncate().child(p.primary.clone()))
+                .child(div().text_color(theme::text_muted()).child(if p.staged { "스테이지됨" } else { "작업 폴더" }))
+                .when(p.paths.len() > 1, |d| {
+                    d.child(div().text_color(theme::text_muted()).child(format!("· {}개 선택됨", p.paths.len())))
+                })
+        });
+        let empty = self.entries.is_empty();
+        let diff_list = uniform_list(
+            "work-diff",
+            diff.lines.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                range
+                    .map(|ix| {
+                        let line = &diff.lines[ix];
+                        let text = this.selection.text(Doc::Diff, ix as u32, line.text.to_string(), cx);
+                        diff_row_with(ix, line, text)
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.diff_scroll)
+        .flex_1();
+
+        let right = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .children(header)
+            .when(empty, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme::text_muted())
+                        .child("변경 사항이 없습니다"),
+                )
+            })
+            .when(!empty && self.images.is_none(), |d| d.child(diff_list))
+            .when_some(self.images.as_ref().filter(|_| !empty), |d, sides| d.child(image_view::preview(sides)));
+
+        div()
+            .key_context("ChangesView")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::select_all_files))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.selection.clear() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drags(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_drags(cx)))
+            .when(self.panel_drag.is_some(), |d| d.cursor(CursorStyle::ResizeLeftRight))
+            .when(self.split_drag.is_some(), |d| d.cursor(CursorStyle::ResizeUpDown))
+            .flex()
+            .size_full()
+            .child(left)
+            .child(divider)
+            .child(right)
+    }
+}

@@ -1,0 +1,8 @@
+[package]
+name = "gitnamoo-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = "1"
+gix = { version = "0.91", default-features = false, features = ["revision", "sha1", "max-performance"] }

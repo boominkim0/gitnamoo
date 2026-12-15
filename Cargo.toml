@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/gitnamoo-core", "crates/gitnamoo-app"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
