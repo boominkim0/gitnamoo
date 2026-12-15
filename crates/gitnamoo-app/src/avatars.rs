@@ -59,8 +59,7 @@ pub fn toggle(cx: &mut App) {
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Caches/gitnamoo/avatars"))
+    Some(crate::dirs::cache()?.join("avatars"))
 }
 
 fn hash(email: &str) -> String {

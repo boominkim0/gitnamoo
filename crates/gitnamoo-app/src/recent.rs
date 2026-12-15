@@ -1,6 +1,6 @@
 //! Recently opened repositories, open-tab session, and repository discovery.
 //!
-//! Stored as plain text under `~/Library/Application Support/gitnamoo/`.
+//! Stored as plain text in the app's data folder (see `dirs.rs`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 const MAX_RECENT: usize = 20;
 
 fn dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/gitnamoo"))
+    crate::dirs::data()
 }
 
 fn read_lines(name: &str) -> Vec<String> {
@@ -75,7 +74,7 @@ pub fn work_folders() -> Vec<PathBuf> {
     if let Some(v) = load_layout().get("work_folders") {
         return v.split('|').filter(|p| !p.is_empty()).map(PathBuf::from).collect();
     }
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
+    let Some(home) = crate::dirs::home() else { return Vec::new() };
     ["workspace", "src"].iter().map(|d| home.join(d)).filter(|p| p.is_dir()).collect()
 }
 

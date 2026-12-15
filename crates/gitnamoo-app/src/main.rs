@@ -1,8 +1,20 @@
-//! gitnamoo — a lightweight native Git client for macOS.
+//! gitnamoo — a lightweight native Git client (macOS, Windows).
+
+// No console window behind the app on Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+/// A shortcut with the platform's main modifier: `sec!("c")` is ⌘C on macOS
+/// and Ctrl+C on Windows and Linux. (Defined before the modules that use it.)
+macro_rules! sec {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
 
 mod avatars;
 mod changes;
 mod code_view;
+mod dirs;
 mod filetree;
 mod graph_paint;
 mod input;
@@ -62,28 +74,28 @@ fn main() {
         cx.bind_keys(changes::key_bindings());
         cx.bind_keys(code_view::key_bindings());
         cx.bind_keys([
-            KeyBinding::new("cmd-1", ShowChanges, None),
-            KeyBinding::new("cmd-,", OpenSettings, None),
+            KeyBinding::new(sec!("1"), ShowChanges, None),
+            KeyBinding::new(sec!(","), OpenSettings, None),
             KeyBinding::new("escape", CloseSettings, Some("Settings")),
             KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
             KeyBinding::new("ctrl-`", ToggleTerminal, None),
             // ⌃` becomes ⌃₩ with the Korean input source, so also bind ⌘J.
-            KeyBinding::new("cmd-j", ToggleTerminal, None),
-            KeyBinding::new("cmd-c", CopyText, Some("RepoView")),
-            KeyBinding::new("cmd-2", ShowCommits, None),
+            KeyBinding::new(sec!("j"), ToggleTerminal, None),
+            KeyBinding::new(sec!("c"), CopyText, Some("RepoView")),
+            KeyBinding::new(sec!("2"), ShowCommits, None),
             KeyBinding::new("up", SelectPrev, Some("RepoView")),
             KeyBinding::new("down", SelectNext, Some("RepoView")),
-            KeyBinding::new("cmd-o", OpenRepo, None),
-            KeyBinding::new("cmd-r", Refresh, None),
-            KeyBinding::new("cmd-shift-f", Fetch, None),
-            KeyBinding::new("cmd-shift-l", Pull, None),
-            KeyBinding::new("cmd-shift-p", Push, None),
-            KeyBinding::new("cmd-shift-s", Stash, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-t", NewTab, None),
-            KeyBinding::new("cmd-w", CloseTab, None),
-            KeyBinding::new("cmd-shift-]", NextTab, None),
-            KeyBinding::new("cmd-shift-[", PrevTab, None),
+            KeyBinding::new(sec!("o"), OpenRepo, None),
+            KeyBinding::new(sec!("r"), Refresh, None),
+            KeyBinding::new(sec!("shift-f"), Fetch, None),
+            KeyBinding::new(sec!("shift-l"), Pull, None),
+            KeyBinding::new(sec!("shift-p"), Push, None),
+            KeyBinding::new(sec!("shift-s"), Stash, None),
+            KeyBinding::new(sec!("q"), Quit, None),
+            KeyBinding::new(sec!("t"), NewTab, None),
+            KeyBinding::new(sec!("w"), CloseTab, None),
+            KeyBinding::new(sec!("shift-]"), NextTab, None),
+            KeyBinding::new(sec!("shift-["), PrevTab, None),
             KeyBinding::new("ctrl-tab", NextTab, None),
             KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         ]);
@@ -125,10 +137,12 @@ fn main() {
                 // drag moves the window, so dragging a tab reorders it instead.
                 // Empty tab-bar space still moves/zooms the window (workspace.rs).
                 app_owns_titlebar_drag: true,
+                // macOS: tabs share the title bar with the traffic lights.
+                // Elsewhere: keep the system title bar (and its window buttons).
                 titlebar: Some(TitlebarOptions {
                     title: Some("gitnamoo".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(12.))),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos").then(|| point(px(14.), px(12.))),
                 }),
                 ..Default::default()
             },

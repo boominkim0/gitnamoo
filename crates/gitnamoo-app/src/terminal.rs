@@ -33,7 +33,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     vec![
         KeyBinding::new("up", TermUp, c),
         KeyBinding::new("down", TermDown, c),
-        KeyBinding::new("cmd-v", TermPaste, c),
+        KeyBinding::new(sec!("v"), TermPaste, c),
     ]
 }
 

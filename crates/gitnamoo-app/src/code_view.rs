@@ -22,9 +22,9 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     use gpui::KeyBinding;
     let c = Some("CodeView");
     vec![
-        KeyBinding::new("cmd-a", SelectAllCode, c),
+        KeyBinding::new(sec!("a"), SelectAllCode, c),
         KeyBinding::new("ctrl-a", SelectAllCode, c),
-        KeyBinding::new("cmd-c", CopyCode, c),
+        KeyBinding::new(sec!("c"), CopyCode, c),
     ]
 }
 
@@ -98,7 +98,10 @@ pub fn spec_from_args(args: &[String]) -> anyhow::Result<(CodeSpec, CodeMode)> {
     let [repo, rev, path, rest @ ..] = args else { anyhow::bail!("사용법: --code <저장소> <커밋> <파일> [diff|split|before|after|current]") };
     let r = gitnamoo_core::Repo::open(repo)?;
     let workdir = r.workdir().to_path_buf();
-    let out = std::process::Command::new("git").current_dir(&workdir).args(["rev-parse", &format!("{rev}^{{commit}}")]).output()?;
+    let out = cli::no_window(&mut std::process::Command::new("git"))
+        .current_dir(&workdir)
+        .args(["rev-parse", &format!("{rev}^{{commit}}")])
+        .output()?;
     let commit = ObjectId::from_hex(String::from_utf8_lossy(&out.stdout).trim().as_bytes())?;
     let parent = r.detail(commit)?.parents.first().copied();
     let file = cli::commit_files(&workdir, commit, parent)?

@@ -18,7 +18,7 @@ actions!(gitnamoo, [SelectAllFiles]);
 /// ⌘A / ⌃A select every file in the list that was last clicked.
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     let c = Some("ChangesView");
-    vec![gpui::KeyBinding::new("cmd-a", SelectAllFiles, c), gpui::KeyBinding::new("ctrl-a", SelectAllFiles, c)]
+    vec![gpui::KeyBinding::new(sec!("a"), SelectAllFiles, c), gpui::KeyBinding::new("ctrl-a", SelectAllFiles, c)]
 }
 
 use crate::filetree::{self, Row, RowKind};

@@ -807,21 +807,21 @@ impl RepoView {
         let Some(s) = self.stashes.get(ix) else { return };
         let name = s.name.clone();
         match op {
-            "apply" => self.run_git("Stash 적용", move |wd| cli::stash_apply(wd, &name), cx),
-            "pop" => self.run_git("Stash Pop", move |wd| cli::stash_pop(wd, &name), cx),
+            "apply" => self.run_git("임시저장 적용", move |wd| cli::stash_apply(wd, &name), cx),
+            "pop" => self.run_git("임시저장 꺼내기", move |wd| cli::stash_pop(wd, &name), cx),
             _ => {
                 // Dropping a stash cannot be undone from the UI: confirm first.
                 let answer = window.prompt(
                     PromptLevel::Warning,
                     &format!("{name}을(를) 삭제할까요?"),
-                    Some("삭제한 stash는 되돌릴 수 없습니다."),
+                    Some("삭제한 임시저장은 되돌릴 수 없습니다."),
                     &["삭제", "취소"],
                     cx,
                 );
                 cx.spawn(async move |this, cx| {
                     if answer.await == Ok(0) {
                         this.update(cx, |this, cx| {
-                            this.run_git("Stash 삭제", move |wd| cli::stash_drop(wd, &name), cx)
+                            this.run_git("임시저장 삭제", move |wd| cli::stash_drop(wd, &name), cx)
                         })
                         .ok();
                     }
@@ -1155,7 +1155,7 @@ impl RepoView {
                     .cursor_pointer()
                     .when(self.terminal_open, |d| d.bg(theme::selection()))
                     .hover(|s| s.bg(theme::hover()))
-                    .tooltip(|_, cx| tooltip("Terminal (⌘J)", cx))
+                    .tooltip(|_, cx| tooltip(if cfg!(target_os = "macos") { "터미널 (⌘J)" } else { "터미널 (Ctrl+J)" }, cx))
                     .child(icon(icons::TERMINAL, if self.terminal_open { theme::accent() } else { theme::text() }))
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(&ToggleTerminal, w, cx))),
             )
@@ -1218,7 +1218,7 @@ impl RepoView {
                             v.push((format!("'{n}'을(를) '{cur}'에 병합"), MenuCmd::Merge, false));
                             v.push((format!("'{cur}'을(를) '{n}' 위로 리베이스"), MenuCmd::Rebase, false));
                         }
-                        v.push((format!("'{n}' Push"), MenuCmd::Push, false));
+                        v.push((format!("'{n}' 올리기"), MenuCmd::Push, false));
                         v.push(("이름 복사".to_string(), MenuCmd::CopyName, false));
                         if !is_current {
                             v.push((format!("'{n}' 삭제…"), MenuCmd::Delete, true));
@@ -1273,7 +1273,7 @@ impl RepoView {
             MenuTarget::Stash(_) => vec![
                 ("보기".to_string(), MenuCmd::Show, false),
                 ("적용".to_string(), MenuCmd::StashApply, false),
-                ("Pop (적용 후 삭제)".to_string(), MenuCmd::StashPop, false),
+                ("꺼내기 (적용 후 삭제)".to_string(), MenuCmd::StashPop, false),
                 ("이름 바꾸기…".to_string(), MenuCmd::Rename, false),
                 ("이름 복사".to_string(), MenuCmd::CopyName, false),
                 ("삭제…".to_string(), MenuCmd::StashDrop, true),
@@ -1301,7 +1301,7 @@ impl RepoView {
                                 Some((p, rest)) if p.starts_with("On ") || p.starts_with("WIP on ") => (format!("{p}: "), rest.to_string()),
                                 _ => (String::new(), entry.message.clone()),
                             };
-                            self.open_name_prompt("Stash 이름 바꾸기", NameAction::RenameStash { entry, prefix }, &title, window, cx);
+                            self.open_name_prompt("임시저장 이름 바꾸기", NameAction::RenameStash { entry, prefix }, &title, window, cx);
                         }
                     }
                     MenuCmd::CopyName => {
@@ -1341,7 +1341,7 @@ impl RepoView {
             MenuCmd::Rebase => {
                 let cur = self.head_branch.clone().unwrap_or_else(|| "HEAD".into());
                 let msg = format!("'{cur}'을(를) '{name}' 위로 리베이스할까요?");
-                self.confirm(msg, "커밋 기록이 새로 쓰입니다. 이미 Push한 브랜치라면 강제 Push가 필요할 수 있습니다.", "리베이스", window, cx, move |this, cx| {
+                self.confirm(msg, "커밋 기록이 새로 쓰입니다. 이미 올린 브랜치라면 강제로 올리기(force push)가 필요할 수 있습니다.", "리베이스", window, cx, move |this, cx| {
                     this.run_git("리베이스", move |wd| cli::rebase(wd, &name), cx)
                 });
             }
@@ -1432,7 +1432,7 @@ impl RepoView {
     }
 
     fn open_name_prompt(&mut self, title: &str, action: NameAction, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = if matches!(action, NameAction::RenameStash { .. }) { "Stash 이름" } else { "브랜치 이름" };
+        let placeholder = if matches!(action, NameAction::RenameStash { .. }) { "임시저장 이름" } else { "브랜치 이름" };
         let input = cx.new(|cx| TextInput::new(placeholder, cx));
         if !initial.is_empty() {
             let text = initial.to_string();
@@ -1468,7 +1468,7 @@ impl RepoView {
             NameAction::RenameStash { entry, prefix } => {
                 let message = format!("{prefix}{name}");
                 if message != entry.message {
-                    self.run_git("Stash 이름 바꾸기", move |wd| cli::stash_rename(wd, &entry, &message), cx)
+                    self.run_git("임시저장 이름 바꾸기", move |wd| cli::stash_rename(wd, &entry, &message), cx)
                 }
             }
         }
@@ -1754,7 +1754,7 @@ impl RepoView {
             .child(div().font_weight(FontWeight::MEDIUM).child(st.name.clone()))
             .child(div().flex_1().min_w_0().truncate().text_sm().text_color(theme::text_muted()).child(st.message.clone()))
             .child(button(ix, "stash-apply", "적용", "apply", busy, cx))
-            .child(button(ix, "stash-pop", "Pop (적용 후 삭제)", "pop", busy, cx))
+            .child(button(ix, "stash-pop", "꺼내기 (적용 후 삭제)", "pop", busy, cx))
             .child(button(ix, "stash-drop", "삭제", "drop", busy, cx))
     }
 
@@ -1842,7 +1842,7 @@ impl RepoView {
 
         let stash_collapsed = self.collapsed.contains("stash");
         if !self.stashes.is_empty() {
-            list = list.child(section_header("stash", "스태시", self.stashes.len(), stash_collapsed, cx));
+            list = list.child(section_header("stash", "임시저장", self.stashes.len(), stash_collapsed, cx));
         }
         if !self.stashes.is_empty() && !stash_collapsed {
             for (i, st) in self.stashes.iter().enumerate() {
@@ -2120,7 +2120,7 @@ impl RepoView {
             .border_b_1()
             .border_color(theme::border())
             .child(div().font_weight(FontWeight::MEDIUM).child(format!("커밋 {n}개 선택됨")))
-            .child(div().flex_1().text_xs().text_color(theme::text_muted()).child("⌘/⌃ 클릭으로 추가·제외, ⇧ 클릭으로 범위 선택"))
+            .child(div().flex_1().text_xs().text_color(theme::text_muted()).child(if cfg!(target_os = "macos") { "⌘/⌃ 클릭으로 추가·제외, ⇧ 클릭으로 범위 선택" } else { "Ctrl 클릭으로 추가·제외, Shift 클릭으로 범위 선택" }))
             .child(
                 div()
                     .id("multi-clear")
@@ -2154,7 +2154,7 @@ impl RepoView {
             .child(action("multi-short", "짧은 ID 복사".into(), MenuCmd::CopyShortIds, false, cx))
             .child(action("multi-msg", "메시지 복사".into(), MenuCmd::CopyMessages, false, cx))
             .when(has_stash, |d| {
-                d.child(div().w_full().text_xs().text_color(theme::text_muted()).child("stash 행은 체리픽·되돌리기에서 제외됩니다."))
+                d.child(div().w_full().text_xs().text_color(theme::text_muted()).child("임시저장 행은 체리픽·되돌리기에서 제외됩니다."))
             });
         let mut list = div().id("multi-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.multi_scroll).py_1();
         for (r, id, s, stash) in items {

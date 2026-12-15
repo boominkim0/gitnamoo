@@ -15,8 +15,8 @@ use crate::view::RepoView;
 use crate::{CloseSettings, CloseTab, NewTab, NextTab, OpenRepo, OpenSettings, PrevTab, icons, recent, theme};
 
 pub const TAB_BAR_H: f32 = 38.0;
-/// Room for the macOS traffic-light buttons.
-const TRAFFIC_LIGHTS_W: f32 = 78.0;
+/// Room for the macOS traffic-light buttons (other systems keep their own title bar).
+const TRAFFIC_LIGHTS_W: f32 = if cfg!(target_os = "macos") { 78.0 } else { 8.0 };
 
 #[allow(dead_code)] // Subscriptions are held only to keep them alive.
 enum Tab {
@@ -351,7 +351,7 @@ impl Workspace {
                 .cursor_pointer()
                 .when(self.settings.is_some(), |d| d.bg(theme::selection()))
                 .hover(|s| s.bg(theme::hover()))
-                .tooltip(|_, cx| crate::view::tooltip("설정 (⌘,)", cx))
+                .tooltip(|_, cx| crate::view::tooltip(if cfg!(target_os = "macos") { "설정 (⌘,)" } else { "설정 (Ctrl+,)" }, cx))
                 .child(gpui::svg().path(icons::SETTINGS).size(px(16.)).text_color(theme::text_soft()))
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))),
         )
@@ -443,7 +443,7 @@ impl Workspace {
                                 div()
                                     .text_size(px(12.))
                                     .text_color(theme::text_muted())
-                                    .child(format!("버전 {} · macOS용 가벼운 Git 클라이언트", env!("CARGO_PKG_VERSION"))),
+                                    .child(format!("버전 {} · 한국어로 쓰는 가벼운 Git 클라이언트", env!("CARGO_PKG_VERSION"))),
                             ),
                     )
                     .child(
@@ -473,7 +473,7 @@ impl Workspace {
                         .child(
                             div()
                                 .text_color(theme::text_soft())
-                                .child("새 버전은 GitHub 페이지에서 받을 수 있어요. 받은 gitnamoo.app으로 바꿔 넣으면 업데이트됩니다."),
+                                .child("새 버전은 GitHub 페이지에서 받을 수 있어요. 받은 앱으로 바꿔 넣으면 업데이트됩니다."),
                         )
                         .child(
                             div()

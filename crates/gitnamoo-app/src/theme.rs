@@ -170,4 +170,10 @@ pub fn change_added() -> Rgba { pick(PINE[3], PINE[5]) }
 pub fn change_modified() -> Rgba { pick(RESIN[3], RESIN[5]) }
 pub fn change_renamed() -> Rgba { pick(INK_BLUE[3], INK_BLUE[5]) }
 
-pub const MONO: &str = "Menlo";
+pub const MONO: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(windows) {
+    "Consolas"
+} else {
+    "DejaVu Sans Mono"
+};

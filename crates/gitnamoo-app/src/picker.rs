@@ -278,7 +278,7 @@ impl Picker {
                         .hover(|s| s.opacity(0.9))
                         .flex()
                         .justify_center()
-                        .child("다른 폴더 열기…  ⌘O")
+                        .child(if cfg!(target_os = "macos") { "다른 폴더 열기…  ⌘O" } else { "다른 폴더 열기…  Ctrl+O" })
                         .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
                 ),
             )
@@ -400,7 +400,7 @@ impl Picker {
                 .gap(px(10.))
                 .child(crate::icons::logo_img(88.).border_1().border_color(theme::border()).mb(px(8.)))
                 .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("gitnamoo"))
-                .child(div().text_sm().text_color(theme::text_muted()).child("왼쪽에서 저장소를 고르거나, ⌘O로 다른 폴더를 여세요"))
+                .child(div().text_sm().text_color(theme::text_muted()).child(if cfg!(target_os = "macos") { "왼쪽에서 저장소를 고르거나, ⌘O로 다른 폴더를 여세요" } else { "왼쪽에서 저장소를 고르거나, Ctrl+O로 다른 폴더를 여세요" }))
                 .into_any_element();
         };
         let info = self.info.as_ref().filter(|(p, _)| *p == path).map(|(_, i)| i.clone());
@@ -418,7 +418,7 @@ impl Picker {
                     .flex_col()
                     .gap_1()
                     .child(div().text_2xl().font_weight(FontWeight::BOLD).truncate().child(name(&path)))
-                    .child(div().text_sm().font_family(theme::MONO).text_color(theme::text_muted()).child(path.display().to_string())),
+                    .child(div().text_sm().font_family(theme::MONO).text_color(theme::text_muted()).child(tilde(&path))),
             )
             .child(
                 div()
@@ -816,8 +816,8 @@ fn name(p: &Path) -> String {
 
 fn tilde(p: &Path) -> String {
     let s = p.display().to_string();
-    match std::env::var("HOME") {
-        Ok(h) if s.starts_with(&h) => format!("~{}", &s[h.len()..]),
+    match crate::dirs::home().map(|h| h.display().to_string()) {
+        Some(h) if s.starts_with(&h) => format!("~{}", &s[h.len()..]),
         _ => s,
     }
 }

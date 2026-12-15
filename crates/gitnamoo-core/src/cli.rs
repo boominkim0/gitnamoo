@@ -9,8 +9,20 @@ use std::process::{Command, Stdio};
 use anyhow::{Result, bail};
 use gix::ObjectId;
 
+/// Keep a console window from flashing up for each `git` run on Windows.
+pub fn no_window(c: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
+
 fn git(workdir: &Path) -> Command {
     let mut c = Command::new("git");
+    no_window(&mut c);
     c.current_dir(workdir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
@@ -561,7 +573,7 @@ pub fn stash_pop(workdir: &Path, name: &str) -> Result<()> {
 /// loses the stash.
 pub fn stash_rename(workdir: &Path, entry: &StashEntry, message: &str) -> Result<()> {
     let Some(n) = entry.name.strip_prefix("stash@{").and_then(|r| r.strip_suffix('}')).and_then(|n| n.parse::<usize>().ok()) else {
-        bail!("stash 이름을 알 수 없습니다: {}", entry.name)
+        bail!("임시저장 이름을 알 수 없습니다: {}", entry.name)
     };
     let id = entry.id.to_string();
     run(workdir, &["stash", "store", "-m", message, &id])?;
@@ -569,7 +581,7 @@ pub fn stash_rename(workdir: &Path, entry: &StashEntry, message: &str) -> Result
     // Make sure we drop the right entry.
     let check = run(workdir, &["rev-parse", &old])?;
     if String::from_utf8_lossy(&check).trim() != id {
-        bail!("stash 목록이 바뀌어 이전 항목을 지우지 않았습니다");
+        bail!("임시저장 목록이 바뀌어 이전 항목을 지우지 않았습니다");
     }
     run(workdir, &["stash", "drop", &old]).map(|_| ())
 }

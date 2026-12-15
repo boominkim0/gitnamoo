@@ -1,11 +1,33 @@
 #!/bin/sh
 # 릴리스 빌드 후 target/release/gitnamoo.app 번들을 만든다(앱 아이콘 포함).
-# 사용: scripts/bundle-macos.sh [--install]   (--install: /Applications 에 복사)
+# 사용: scripts/bundle-macos.sh [--universal] [--install]
+#   --universal: Apple Silicon(arm64)과 Intel(x86_64)을 한 앱에 담는다(배포용)
+#   --install:   /Applications 에 복사
 set -eu
 export PATH="$HOME/.cargo/bin:$PATH"
 cd "$(dirname "$0")/.."
 
-cargo build --release -p gitnamoo-app
+universal=false
+install=false
+for arg in "$@"; do
+  case "$arg" in
+    --universal) universal=true ;;
+    --install) install=true ;;
+    *) echo "알 수 없는 옵션: $arg" >&2; exit 2 ;;
+  esac
+done
+
+if $universal; then
+  for t in aarch64-apple-darwin x86_64-apple-darwin; do
+    cargo build --release -p gitnamoo-app --target "$t"
+  done
+  mkdir -p target/release
+  lipo -create -output target/release/gitnamoo \
+    target/aarch64-apple-darwin/release/gitnamoo \
+    target/x86_64-apple-darwin/release/gitnamoo
+else
+  cargo build --release -p gitnamoo-app
+fi
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
 app=target/release/gitnamoo.app
@@ -39,7 +61,7 @@ PLIST
 codesign --force --sign - "$app" >/dev/null 2>&1 || true
 echo "→ $app"
 
-if [ "${1:-}" = "--install" ]; then
+if $install; then
   rm -rf /Applications/gitnamoo.app
   cp -R "$app" /Applications/
   echo "→ /Applications/gitnamoo.app"
