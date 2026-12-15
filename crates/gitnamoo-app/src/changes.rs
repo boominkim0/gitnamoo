@@ -25,7 +25,7 @@ use crate::filetree::{self, Row, RowKind};
 use crate::input::{EnterPressed, TextInput};
 use crate::selection::{Doc, SelectHost, Selection};
 use crate::view::{DIFF_ROW_H, change_color, diff_row_with};
-use crate::{icons, image_view, recent, theme};
+use crate::{icons, image_view, recent, scrollbar, theme};
 
 pub enum ChangesEvent {
     /// Number of changed paths after a status refresh.
@@ -632,6 +632,7 @@ impl ChangesView {
         )
         .track_scroll(scroll)
         .flex_1();
+        let list = scrollbar::with_vertical(if staged { "staged-sb" } else { "unstaged-sb" }, list, scrollbar::base(scroll));
 
         div().flex().flex_col().size_full().child(header).child(list)
     }
@@ -845,7 +846,9 @@ impl Render for ChangesView {
                         .child("변경 사항이 없습니다"),
                 )
             })
-            .when(!empty && self.images.is_none(), |d| d.child(diff_list))
+            .when(!empty && self.images.is_none(), |d| {
+                d.child(scrollbar::with_vertical("work-diff-sb", diff_list, scrollbar::base(&self.diff_scroll)))
+            })
             .when_some(self.images.as_ref().filter(|_| !empty), |d, sides| d.child(image_view::preview(sides)));
 
         div()

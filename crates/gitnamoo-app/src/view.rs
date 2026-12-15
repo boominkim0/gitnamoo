@@ -8,7 +8,7 @@ use anyhow::Result;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, Focusable, FontWeight, InteractiveElement,
     CursorStyle, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
-    ClipboardItem, PromptLevel, Render, Subscription, canvas, point, quad, size, ScrollStrategy, SharedString,
+    ClipboardItem, PromptLevel, Render, Subscription, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div, prelude::*, px,
     img, svg,
     uniform_list,
@@ -25,6 +25,7 @@ use crate::icons;
 use crate::changes::{ChangesEvent, ChangesView, small_button};
 use crate::code_view::{CodeSpec, CodeView, OpenInTab};
 use crate::filetree::{self, Row, RowKind};
+use crate::scrollbar;
 use crate::selection::{Doc, SelectHost, Selection};
 use crate::input::{EnterPressed, TextInput};
 use crate::terminal_panel::TerminalPanel;
@@ -71,8 +72,6 @@ enum InspectorTab {
 enum Drag {
     Column { col: Col, start_x: f32, start_w: f32 },
     Inspector { start_y: f32, start_h: f32 },
-    /// `grab` = distance from the thumb's top to the pointer.
-    Scrollbar { grab: f32 },
     CodeFiles { start_x: f32, start_w: f32 },
     Sidebar { start_x: f32, start_w: f32 },
     /// Left edge of the terminal panel: dragging left widens it.
@@ -80,7 +79,6 @@ enum Drag {
 }
 
 const MIN_INSPECTOR_H: f32 = 140.0;
-const SCROLLBAR_W: f32 = 10.0;
 
 /// What a sidebar context menu was opened on.
 #[derive(Clone)]
@@ -179,6 +177,9 @@ pub struct RepoView {
     /// Width of the file list in the inspector's 코드 tab.
     code_files_w: f32,
     sidebar_w: f32,
+    sidebar_scroll: gpui::ScrollHandle,
+    info_scroll: gpui::ScrollHandle,
+    multi_scroll: gpui::ScrollHandle,
     terminal: Option<Entity<TerminalPanel>>,
     context_menu: Option<ContextMenu>,
     problem: Option<Problem>,
@@ -286,6 +287,9 @@ impl RepoView {
             selection: Selection::new(diff_scroll.clone(), DIFF_ROW_H),
             code_files_w: num("code_files", 320.0),
             sidebar_w: num("sidebar_w", 230.0),
+            sidebar_scroll: gpui::ScrollHandle::new(),
+            info_scroll: gpui::ScrollHandle::new(),
+            multi_scroll: gpui::ScrollHandle::new(),
             terminal: None,
             context_menu: None,
             problem: None,
@@ -1669,13 +1673,6 @@ impl RepoView {
             Drag::CodeFiles { start_x, start_w } => {
                 self.code_files_w = (start_w + x - start_x).clamp(160.0, 800.0);
             }
-            Drag::Scrollbar { grab } => {
-                if let Some(g) = scroll_geometry(&self.commit_scroll) {
-                    let travel = (g.track_h - g.thumb_h).max(1.0);
-                    let top = (y - g.track_top - grab).clamp(0.0, travel);
-                    set_scroll(&self.commit_scroll, top / travel * g.max);
-                }
-            }
         }
         cx.notify();
     }
@@ -1683,9 +1680,8 @@ impl RepoView {
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         self.selection.end_drag();
         if let Some(d) = self.drag.take() {
-            if !matches!(d, Drag::Scrollbar { .. }) {
-                self.save_layout();
-            }
+            self.save_layout();
+            let _ = d;
             cx.notify();
         }
     }
@@ -1699,26 +1695,6 @@ impl RepoView {
         };
         self.drag = Some(Drag::Column { col, start_x: f32::from(ev.position.x), start_w });
         cx.stop_propagation();
-    }
-
-    fn on_scrollbar_down(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
-        let Some(g) = scroll_geometry(&self.commit_scroll) else { return };
-        let y = f32::from(ev.position.y);
-        let thumb_abs = g.track_top + g.thumb_top;
-        if y >= thumb_abs && y <= thumb_abs + g.thumb_h {
-            // Only grabbing the thumb starts a drag.
-            self.drag = Some(Drag::Scrollbar { grab: y - thumb_abs });
-        } else {
-            // Clicking the track pages by one screen (no jump to the click
-            // position), so a stray click near the window edge can't fling
-            // the list to the end.
-            let scrolled = g.thumb_top / (g.track_h - g.thumb_h).max(1.0) * g.max;
-            let page = (g.track_h - ROW_H).max(ROW_H);
-            let to = if y < thumb_abs { scrolled - page } else { scrolled + page };
-            set_scroll(&self.commit_scroll, to.clamp(0.0, g.max));
-        }
-        cx.stop_propagation();
-        cx.notify();
     }
 
     fn render_stash_header(&self, ix: usize, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1757,10 +1733,9 @@ impl RepoView {
             .id("sidebar")
             .flex()
             .flex_col()
-            .w(px(self.sidebar_w))
-            .flex_shrink_0()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .bg(theme::sidebar_bg())
             .border_r_1()
             .border_color(theme::border())
@@ -1859,7 +1834,13 @@ impl RepoView {
                 );
             }
         }
-        list
+        div()
+            .relative()
+            .w(px(self.sidebar_w))
+            .flex_shrink_0()
+            .h_full()
+            .child(list)
+            .child(scrollbar::Scrollbar::vertical("sidebar-sb", self.sidebar_scroll.clone()))
     }
 
     fn render_commits(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1875,7 +1856,7 @@ impl RepoView {
             .h(px(26.))
             .items_center()
             .pl_2()
-            .pr(px(8. + SCROLLBAR_W))
+            .pr(px(8.))
             .gap_2()
             .text_xs()
             .text_color(theme::text_muted())
@@ -1919,47 +1900,13 @@ impl RepoView {
         .flex_1()
         .h_full();
 
-        // Scrollbar: painted from the list's live scroll state so it never lags a frame.
-        let handle = self.commit_scroll.clone();
-        let dragging = matches!(self.drag, Some(Drag::Scrollbar { .. }));
-        let scrollbar = div()
-            .id("commit-scrollbar")
-            .w(px(SCROLLBAR_W))
-            .h_full()
-            .flex_shrink_0()
-            .bg(theme::sidebar_bg())
-            .border_l_1()
-            .border_color(theme::border())
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.on_scrollbar_down(ev, cx)))
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        let Some(g) = scroll_geometry(&handle) else { return };
-                        let color: gpui::Hsla = if dragging { theme::text_muted().into() } else { gpui::rgb(0xb4b4ba).into() };
-                        window.paint_quad(quad(
-                            gpui::Bounds {
-                                origin: point(bounds.origin.x + px(2.), bounds.origin.y + px(g.thumb_top)),
-                                size: size(bounds.size.width - px(4.), px(g.thumb_h)),
-                            },
-                            px(3.),
-                            color,
-                            px(0.),
-                            gpui::transparent_black(),
-                            Default::default(),
-                        ));
-                    },
-                )
-                .size_full(),
-            );
-
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(header)
-            .child(div().flex().flex_1().min_h_0().child(list).child(scrollbar))
+            .child(scrollbar::with_vertical("commit-sb", list, scrollbar::base(&self.commit_scroll)))
             .into_any_element()
     }
 
@@ -2163,7 +2110,7 @@ impl RepoView {
             .when(has_stash, |d| {
                 d.child(div().w_full().text_xs().text_color(theme::text_muted()).child("stash 행은 체리픽·되돌리기에서 제외됩니다."))
             });
-        let mut list = div().id("multi-list").flex_1().min_h_0().overflow_y_scroll().py_1();
+        let mut list = div().id("multi-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.multi_scroll).py_1();
         for (r, id, s, stash) in items {
             let (summary, author) = s.map(|s| (s.summary.to_string(), s.author.to_string())).unwrap_or_default();
             list = list.child(
@@ -2192,7 +2139,7 @@ impl RepoView {
             .border_color(theme::border())
             .child(header)
             .child(actions)
-            .child(list)
+            .child(scrollbar::with_vertical("multi-sb", list, self.multi_scroll.clone()))
     }
 
     /// 정보 tab: who/when/parents/refs, the full message, and the changed file list.
@@ -2280,6 +2227,7 @@ impl RepoView {
             .id("info")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.info_scroll)
             .p_4()
             .text_color(theme::text_soft())
             .flex()
@@ -2336,6 +2284,7 @@ impl RepoView {
                     .child(files),
             )
             .into_any_element()
+            .into_wrapped(&self.info_scroll)
     }
 
     /// 코드 tab: changed files on the left, the selected file's diff on the right.
@@ -2401,6 +2350,7 @@ impl RepoView {
         )
         .track_scroll(&self.file_scroll)
         .flex_1();
+        let file_list = scrollbar::with_vertical("files-sb", file_list, scrollbar::base(&self.file_scroll));
 
         let list_header = div()
             .flex()
@@ -2545,36 +2495,6 @@ fn chip_el(c: &Chip) -> impl IntoElement {
         .when(c.current, |d| d.font_weight(FontWeight::MEDIUM).child(small_icon(icons::CURRENT, fg)))
         .when(c.kind == RefKind::Stash, |d| d.child(small_icon(icons::STASH, fg)))
         .child(c.name.clone())
-}
-
-/// Scrollbar geometry in window coordinates, derived from the list's scroll state.
-struct ScrollGeom {
-    track_top: f32,
-    track_h: f32,
-    thumb_top: f32,
-    thumb_h: f32,
-    /// Maximum scroll distance (content height − viewport height).
-    max: f32,
-}
-
-fn scroll_geometry(handle: &UniformListScrollHandle) -> Option<ScrollGeom> {
-    let state = handle.0.borrow();
-    let base = &state.base_handle;
-    let bounds = base.bounds();
-    let track_h = f32::from(bounds.size.height);
-    let max = f32::from(base.max_offset().y).abs();
-    if track_h <= 0.0 || max <= 0.5 {
-        return None;
-    }
-    let scrolled = (-f32::from(base.offset().y)).clamp(0.0, max);
-    let thumb_h = (track_h * track_h / (track_h + max)).max(28.0).min(track_h);
-    let thumb_top = scrolled / max * (track_h - thumb_h);
-    Some(ScrollGeom { track_top: f32::from(bounds.origin.y), track_h, thumb_top, thumb_h, max })
-}
-
-fn set_scroll(handle: &UniformListScrollHandle, scrolled: f32) {
-    let state = handle.0.borrow();
-    state.base_handle.set_offset(point(px(0.), px(-scrolled)));
 }
 
 /// A header cell with a drag handle: on the right edge for the graph, on the left edge otherwise.
@@ -2979,5 +2899,21 @@ impl gpui::EventEmitter<OpenInTab> for RepoView {}
 impl SelectHost for RepoView {
     fn selection(&mut self) -> &mut Selection {
         &mut self.selection
+    }
+}
+
+/// Attach a vertical scrollbar to an already-built scroll container.
+trait WithScrollbar {
+    fn into_wrapped(self, handle: &gpui::ScrollHandle) -> AnyElement;
+}
+
+impl WithScrollbar for AnyElement {
+    fn into_wrapped(self, handle: &gpui::ScrollHandle) -> AnyElement {
+        div()
+            .relative()
+            .size_full()
+            .child(self)
+            .child(scrollbar::Scrollbar::vertical("info-sb", handle.clone()))
+            .into_any_element()
     }
 }

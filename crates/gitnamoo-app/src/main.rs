@@ -10,6 +10,7 @@ mod icons;
 mod image_view;
 mod picker;
 mod recent;
+mod scrollbar;
 mod selection;
 mod terminal;
 mod terminal_panel;

@@ -35,7 +35,7 @@ const NUM_W: f32 = 48.0;
 
 use crate::selection::{Doc, SelectHost, Selection};
 use crate::view::DIFF_ROW_H;
-use crate::{image_view, recent, theme};
+use crate::{image_view, recent, scrollbar, theme};
 
 /// Files larger than this are not loaded in the before/after/current views.
 const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
@@ -680,7 +680,7 @@ impl Render for CodeView {
                 let marks = marks.clone();
                 // The longest line sets the scrollable width.
                 let longest = lines.lines.iter().enumerate().max_by_key(|(_, l)| l.text.len()).map(|(i, _)| i);
-                uniform_list(
+                let list = uniform_list(
                     "code-lines",
                     lines.lines.len(),
                     cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
@@ -696,8 +696,11 @@ impl Render for CodeView {
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
                 .with_width_from_item(longest)
                 .track_scroll(&self.scroll)
-                .flex_1()
-                .into_any_element()
+                .flex_1();
+                let handle = scrollbar::base(&self.scroll);
+                scrollbar::with_vertical("code-sb", list, handle.clone())
+                    .child(scrollbar::Scrollbar::horizontal("code-hsb", handle))
+                    .into_any_element()
             }
             Body::Split(rows) => {
                 let rows = rows.clone();
@@ -758,7 +761,7 @@ impl Render for CodeView {
                     .min_h_0()
                     .on_scroll(cx.listener(Self::on_split_scroll))
                     .child(header)
-                    .child(list)
+                    .child(scrollbar::with_vertical("split-sb", list, scrollbar::base(&self.scroll)))
                     .into_any_element()
             }
         };

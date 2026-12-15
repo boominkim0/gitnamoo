@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::input::{EnterPressed, TextInput};
-use crate::{recent, theme};
+use crate::{recent, scrollbar, theme};
 
 /// Emitted when the user opens a repository.
 pub struct Picked(pub PathBuf);
@@ -41,6 +41,8 @@ pub struct Picker {
     selected: Option<PathBuf>,
     info: Option<(PathBuf, RepoInfo)>,
     search: Entity<TextInput>,
+    sidebar_scroll: gpui::ScrollHandle,
+    info_scroll: gpui::ScrollHandle,
     /// Collapsed sidebar sections: "recent", "folders", or a work-folder path.
     collapsed: HashSet<String>,
     _subs: Vec<Subscription>,
@@ -67,6 +69,8 @@ impl Picker {
             .map(|v| v.split('|').filter(|s| !s.is_empty()).map(str::to_string).collect())
             .unwrap_or_default();
         let mut this = Self {
+            sidebar_scroll: gpui::ScrollHandle::new(),
+            info_scroll: gpui::ScrollHandle::new(),
             search,
             collapsed,
             _subs: subs,
@@ -247,10 +251,9 @@ impl Picker {
             .id("picker-sidebar")
             .flex()
             .flex_col()
-            .w(px(280.))
-            .flex_shrink_0()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .bg(theme::sidebar_bg())
             .border_r_1()
             .border_color(theme::border())
@@ -414,10 +417,9 @@ impl Picker {
 
         let mut body = div()
             .id("picker-info")
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.info_scroll)
             .p_6()
             .flex()
             .flex_col()
@@ -808,8 +810,24 @@ impl Render for Picker {
             .flex()
             .bg(theme::bg())
             .text_color(theme::text())
-            .child(self.render_sidebar(cx))
-            .child(self.render_info(cx))
+            .child(
+                div()
+                    .relative()
+                    .w(px(280.))
+                    .flex_shrink_0()
+                    .h_full()
+                    .child(self.render_sidebar(cx))
+                    .child(scrollbar::Scrollbar::vertical("picker-sb", self.sidebar_scroll.clone())),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(self.render_info(cx))
+                    .child(scrollbar::Scrollbar::vertical("picker-info-sb", self.info_scroll.clone())),
+            )
     }
 }
 
