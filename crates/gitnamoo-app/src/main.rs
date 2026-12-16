@@ -27,6 +27,7 @@ mod selection;
 mod terminal;
 mod terminal_panel;
 mod theme;
+mod update_check;
 mod view;
 mod workspace;
 
@@ -44,6 +45,14 @@ actions!(
 );
 
 fn main() {
+    // Started by git/ssh to ask for a password (GIT_ASKPASS / SSH_ASKPASS):
+    // answer and exit before anything else.
+    if let Some(code) = gitnamoo_core::askpass::run_if_requested() {
+        std::process::exit(code);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        gitnamoo_core::askpass::set_program(exe);
+    }
     // A path argument opens just that repository; otherwise restore the last tabs.
     // `gitnamoo --code <repo> <commit> <file> [diff|split|before|after|current]`
     // opens one file of a commit in a code tab.
@@ -67,6 +76,7 @@ fn main() {
         theme::init(cx);
         filetree::init(cx);
         avatars::init(cx);
+        update_check::init(cx);
         code_view::init(cx);
         cx.on_action(|_: &ToggleGravatar, cx| avatars::toggle(cx));
         cx.bind_keys(input::key_bindings());
