@@ -72,7 +72,7 @@ impl Operation {
     /// rebased onto and "theirs" is my commit.
     pub fn sides(self) -> (&'static str, &'static str) {
         match self {
-            Self::Rebase { .. } => ("올라갈 쪽", "내 커밋"),
+            Self::Rebase { .. } => ("기준 브랜치", "내 커밋"),
             _ => ("내 것", "상대 것"),
         }
     }
@@ -502,11 +502,11 @@ mod tests {
     #[test]
     fn side_names_flip_during_rebase() {
         assert_eq!(Operation::Merge.sides(), ("내 것", "상대 것"));
-        assert_eq!(Operation::Rebase { done: 1, total: 3 }.sides(), ("올라갈 쪽", "내 커밋"));
+        assert_eq!(Operation::Rebase { done: 1, total: 3 }.sides(), ("기준 브랜치", "내 커밋"));
         assert_eq!(Operation::Rebase { done: 2, total: 5 }.label(), "리베이스 중 2/5");
         assert_eq!(Operation::Rebase { done: 0, total: 0 }.label(), "리베이스 중");
         assert_eq!(Operation::Revert.name(), "되돌리기");
-        assert_eq!(ConflictKind::DeletedByUs.describe(Some(Operation::Rebase { done: 0, total: 0 })), "올라갈 쪽에서 삭제");
+        assert_eq!(ConflictKind::DeletedByUs.describe(Some(Operation::Rebase { done: 0, total: 0 })), "기준 브랜치에서 삭제");
         assert_eq!(ConflictKind::DeletedByThem.describe(None), "상대 것에서 삭제");
     }
 

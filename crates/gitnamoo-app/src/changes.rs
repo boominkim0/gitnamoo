@@ -104,7 +104,7 @@ pub struct ChangesView {
     patch: Option<Arc<Patch>>,
     /// Hunk/line each diff row stands for.
     targets: Arc<[RowTarget]>,
-    /// Diff rows picked in the gutter for "고른 줄 준비/취소".
+    /// Diff rows picked in the gutter for "선택한 줄 준비/취소".
     picked_rows: BTreeSet<usize>,
     row_anchor: Option<usize>,
     /// "마지막 커밋 고치기" is on.

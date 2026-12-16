@@ -1,5 +1,5 @@
-//! Hunk and line actions in the 작업사항 diff: "덩어리 준비/취소/버리기" on each
-//! hunk header, and lines picked in the gutter for "고른 줄 준비/취소".
+//! Hunk and line actions in the 작업사항 diff: "구간 준비/취소/버리기" on each
+//! hunk header, and lines picked in the gutter for "선택한 줄 준비/취소".
 
 use std::collections::BTreeSet;
 
@@ -41,7 +41,7 @@ impl ChangesView {
                     .gap(px(4.))
                     .child(mini_button(
                         SharedString::from(format!("hunk-apply-{h}")),
-                        if staged { "덩어리 취소" } else { "덩어리 준비" },
+                        if staged { "구간 취소" } else { "구간 준비" },
                         false,
                         busy,
                         cx.listener(move |this, _, window, cx| {
@@ -52,7 +52,7 @@ impl ChangesView {
                     .when(!staged, |d| {
                         d.child(mini_button(
                             SharedString::from(format!("hunk-discard-{h}")),
-                            "덩어리 버리기",
+                            "구간 버리기",
                             true,
                             busy,
                             cx.listener(move |this, _, window, cx| this.confirm_discard_hunk(h, window, cx)),
@@ -113,14 +113,14 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// "고른 줄 준비 (n)" / "고른 줄 취소 (n)" and "선택 해제" for the diff header.
+    /// "선택한 줄 준비 (n)" / "선택한 줄 취소 (n)" and "선택 해제" for the diff header.
     pub(super) fn picked_lines_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.picked_rows.is_empty() || self.patch.is_none() {
             return None;
         }
         let staged = self.picked_staged()?;
         let n = self.picked_rows.len();
-        let label: SharedString = format!("{} ({n})", if staged { "고른 줄 취소" } else { "고른 줄 준비" }).into();
+        let label: SharedString = format!("{} ({n})", if staged { "선택한 줄 취소" } else { "선택한 줄 준비" }).into();
         Some(
             div()
                 .flex()
@@ -169,8 +169,8 @@ impl ChangesView {
     fn confirm_discard_hunk(&mut self, h: usize, window: &mut Window, cx: &mut Context<Self>) {
         let answer = window.prompt(
             PromptLevel::Warning,
-            "이 덩어리의 변경을 버릴까요?",
-            Some("작업 폴더에서 이 부분이 마지막으로 준비하거나 커밋한 내용으로 돌아갑니다. 되돌릴 수 없습니다."),
+            "이 구간의 변경을 버릴까요?",
+            Some("파일의 이 부분이 마지막으로 준비하거나 커밋한 상태로 돌아갑니다. 되돌릴 수 없습니다."),
             &["버리기", "취소"],
             cx,
         );

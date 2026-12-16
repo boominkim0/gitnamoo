@@ -1,7 +1,7 @@
 //! Repository tab additions for working alongside AI agents (Claude Code,
 //! Codex…) that commit, branch and add worktrees from a terminal:
 //! - automatic refresh when git data changes outside the app,
-//! - the 작업 폴더(worktree) sidebar section and worktree tab titles,
+//! - the 워크트리(worktree) sidebar section and worktree tab titles,
 //! - branch folders (`claude/`, `feat/`) and a branch filter.
 //!
 //! A child module of `view`, so it works directly on `RepoView`'s fields.
@@ -48,7 +48,7 @@ pub(super) struct AgentState {
 
 impl AgentState {
     pub fn new(window: &mut Window, cx: &mut Context<RepoView>) -> Self {
-        let filter = cx.new(|cx| TextInput::new("브랜치 거르기", cx));
+        let filter = cx.new(|cx| TextInput::new("브랜치 검색", cx));
         let subs = vec![
             cx.observe(&filter, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -274,13 +274,13 @@ impl RepoView {
             op: "브랜치 전환".into(),
             log: format!("'{branch}' is already used by worktree at '{}'", holder.path.display()),
             guide: Guide {
-                title: format!("'{branch}'은(는) 다른 작업 폴더에서 쓰고 있습니다"),
+                title: format!("'{branch}'은(는) 다른 워크트리에 체크아웃되어 있습니다"),
                 cause: format!(
-                    "이 브랜치는 {where_} 작업 폴더(worktree)에 체크아웃되어 있습니다. Git은 한 브랜치를 두 작업 폴더에서 동시에 체크아웃할 수 없습니다."
+                    "이 브랜치는 {where_} 워크트리(worktree)에 체크아웃되어 있습니다. Git은 한 브랜치를 두 워크트리에서 동시에 체크아웃할 수 없습니다."
                 ),
                 steps: vec![
-                    "사이드바의 '작업 폴더' 묶음에서 그 작업 폴더를 누르면 새 탭으로 열립니다.".into(),
-                    "여기서 꼭 써야 한다면 그 작업 폴더에서 다른 브랜치로 바꾸거나 작업 폴더를 삭제한 뒤 다시 시도합니다.".into(),
+                    "사이드바의 '워크트리' 묶음에서 그 워크트리를 누르면 새 탭으로 열립니다.".into(),
+                    "여기서 체크아웃하려면 그 워크트리를 다른 브랜치로 바꾸거나 삭제한 뒤 다시 시도합니다.".into(),
                 ],
                 fixes: Vec::new(),
                 info: false,
@@ -305,7 +305,7 @@ impl RepoView {
         v.push(("경로 복사".to_string(), MenuCmd::CopyFullPath, false));
         v.push(("정리 (worktree prune)".to_string(), MenuCmd::PruneWorktrees, false));
         if !w.is_main && !is_here && w.locked.is_none() {
-            v.push(("worktree 삭제…".to_string(), MenuCmd::RemoveWorktree, true));
+            v.push(("워크트리 삭제…".to_string(), MenuCmd::RemoveWorktree, true));
         }
         v
     }
@@ -319,12 +319,12 @@ impl RepoView {
             MenuCmd::PruneWorktrees => {
                 let n = self.agents.worktrees.iter().filter(|w| w.prunable.is_some()).count();
                 let msg = if n == 0 {
-                    "정리할 작업 폴더가 없습니다. 그래도 정리할까요?".to_string()
+                    "정리할 워크트리가 없습니다. 그래도 정리할까요?".to_string()
                 } else {
-                    format!("폴더가 사라진 작업 폴더 {n}개를 목록에서 정리할까요?")
+                    format!("폴더가 사라진 워크트리 {n}개를 목록에서 지울까요?")
                 };
                 self.confirm(msg, "폴더가 이미 지워진 worktree의 기록만 지웁니다. 남아 있는 폴더와 파일은 건드리지 않습니다.", "정리", window, cx, |this, cx| {
-                    this.run_git("작업 폴더 정리", worktree::prune, cx)
+                    this.run_git("워크트리 정리", worktree::prune, cx)
                 });
             }
             MenuCmd::RemoveWorktree => self.remove_worktree(w, window, cx),
@@ -335,7 +335,7 @@ impl RepoView {
     /// `git worktree remove`; if it has changes, offer to discard them.
     fn remove_worktree(&mut self, w: Worktree, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workdir) = self.repo.as_ref().map(|r| r.workdir().to_path_buf()) else { return };
-        let msg = format!("작업 폴더 {}을(를) 삭제할까요?", tilde(&w.path));
+        let msg = format!("워크트리 {}을(를) 삭제할까요?", tilde(&w.path));
         let detail = "폴더가 지워집니다. 브랜치와 커밋은 그대로 남습니다.";
         let answer = window.prompt(PromptLevel::Warning, &msg, Some(detail), &["삭제", "취소"], cx);
         let window_handle = window.window_handle();
@@ -348,7 +348,7 @@ impl RepoView {
             match res {
                 Ok(()) => {
                     this.update(cx, |this, cx| {
-                        this.message = Some("작업 폴더 삭제 완료".into());
+                        this.message = Some("워크트리 삭제 완료".into());
                         this.reload(cx);
                     })
                     .ok();
@@ -357,7 +357,7 @@ impl RepoView {
                     let force = window_handle.update(cx, |_, window, cx| {
                         window.prompt(
                             PromptLevel::Critical,
-                            "이 작업 폴더에 커밋하지 않은 변경이 있습니다.",
+                            "이 워크트리에 커밋하지 않은 변경이 있습니다.",
                             Some("그래도 삭제하면 커밋하지 않은 변경을 잃습니다."),
                             &["변경 버리고 삭제", "취소"],
                             cx,
@@ -368,26 +368,26 @@ impl RepoView {
                     {
                         let path = w.path.clone();
                         this.update(cx, |this, cx| {
-                            this.run_git("작업 폴더 삭제", move |wd| worktree::remove(wd, &path, true), cx)
+                            this.run_git("워크트리 삭제", move |wd| worktree::remove(wd, &path, true), cx)
                         })
                         .ok();
                     }
                 }
                 Err(e) => {
-                    this.update(cx, |this, cx| this.report("작업 폴더 삭제", format!("{e:#}"), cx)).ok();
+                    this.update(cx, |this, cx| this.report("워크트리 삭제", format!("{e:#}"), cx)).ok();
                 }
             }
         })
         .detach();
     }
 
-    /// The 작업 폴더(worktree) section; hidden when there is only the main one.
+    /// The 워크트리(worktree) section; hidden when there is only the main one.
     pub(super) fn render_worktrees(&self, mut list: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         if self.agents.worktrees.len() < 2 {
             return list;
         }
         let collapsed = self.collapsed.contains("worktree");
-        list = list.child(section_header("worktree", "작업 폴더(worktree)", self.agents.worktrees.len(), collapsed, cx));
+        list = list.child(section_header("worktree", "워크트리", self.agents.worktrees.len(), collapsed, cx));
         if collapsed {
             return list;
         }
@@ -452,7 +452,7 @@ impl RepoView {
                         if !is_here && !gone {
                             cx.emit(OpenRepoTab(path.clone()));
                         } else if gone {
-                            this.message = Some("폴더가 사라진 작업 폴더입니다. 오른쪽 클릭 → 정리로 목록에서 지울 수 있습니다.".into());
+                            this.message = Some("폴더가 사라진 워크트리입니다. 오른쪽 클릭 메뉴의 정리로 목록에서 지웁니다.".into());
                             cx.notify();
                         }
                     })),
@@ -557,8 +557,8 @@ impl RepoView {
             .child(div().min_w_0().truncate().child(text))
             .children((kind == RefKind::Local).then(|| self.pr_badge(&r.name)).flatten())
             .when(elsewhere, |d| {
-                d.child(small_tag("작업 폴더"))
-                    .tooltip(|_, cx| tooltip("다른 작업 폴더(worktree)에서 체크아웃한 브랜치입니다", cx))
+                d.child(small_tag("워크트리"))
+                    .tooltip(|_, cx| tooltip("다른 워크트리에서 체크아웃한 브랜치입니다", cx))
             })
             .on_mouse_down(MouseButton::Right, {
                 let label = label.clone();

@@ -110,7 +110,7 @@ enum MenuTarget {
     Path(String),
     /// A remote (by name) in the sidebar's 원격 저장소 section.
     Remote(String),
-    /// An entry of the 작업 폴더(worktree) section.
+    /// An entry of the 워크트리(worktree) section.
     Worktree(usize),
 }
 

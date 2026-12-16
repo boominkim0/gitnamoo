@@ -119,7 +119,7 @@ impl RepoView {
     fn reset_to_reflog(&mut self, e: &ReflogEntry, window: &mut Window, cx: &mut Context<Self>) {
         let target = e.id.to_string();
         let cur = self.head_branch.clone().unwrap_or_else(|| "HEAD".into());
-        let msg = format!("'{cur}'을(를) {}(으)로 되돌릴까요?", &target[..7]);
+        let msg = format!("'{cur}'을(를) {}(으)로 리셋할까요?", &target[..7]);
         let detail = "그 시점의 커밋으로 브랜치를 옮깁니다. 작업 중인 변경은 그대로 두며, 겹치는 파일이 있으면 Git이 멈추고 알려 줍니다.";
         self.confirm(msg, detail, "이 시점으로 리셋", window, cx, move |this, cx| {
             this.hx.panel = None;
@@ -173,7 +173,7 @@ impl RepoView {
             ),
             Panel::Reflog(r) => (
                 "작업 기록".into(),
-                "HEAD가 옮겨 다닌 최근 30개 기록입니다. 고른 시점으로 지금 브랜치를 되돌릴 수 있습니다.".into(),
+                "HEAD가 옮겨 다닌 최근 30개 기록입니다. 고른 시점으로 지금 브랜치를 리셋합니다.".into(),
                 self.render_reflog(r.as_ref(), cx),
             ),
         };

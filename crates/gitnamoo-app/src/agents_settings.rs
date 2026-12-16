@@ -55,7 +55,7 @@ pub fn settings_row() -> AnyElement {
         .py(px(14.))
         .border_t_1()
         .border_color(theme::border())
-        .child(div().w(px(64.)).flex_shrink_0().pt(px(3.)).text_color(theme::text_muted()).child("자동 반영"))
+        .child(div().w(px(64.)).flex_shrink_0().pt(px(3.)).text_color(theme::text_muted()).child("자동 새로고침"))
         .child(
             div()
                 .flex()

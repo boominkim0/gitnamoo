@@ -240,7 +240,7 @@ impl ChangesView {
                 .child(div().flex_shrink_0().text_xs().text_color(theme::text_muted()).child(f.kind.describe(st.op)))
                 .child(small_button(
                     SharedString::from(format!("conflict-ours-{i}")),
-                    format!("{ours} 쓰기"),
+                    format!("{ours} 남기기"),
                     busy,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -250,7 +250,7 @@ impl ChangesView {
                 ))
                 .child(small_button(
                     SharedString::from(format!("conflict-theirs-{i}")),
-                    format!("{theirs} 쓰기"),
+                    format!("{theirs} 남기기"),
                     busy,
                     cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();

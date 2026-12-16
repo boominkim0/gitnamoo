@@ -22,7 +22,7 @@ scripts/bundle-macos.sh                # target/release/gitnamoo.app
 | `cli.rs` | git 명령 실행 공통부(`git()`, `run()`)와 기본 쓰기 작업 |
 | `repo.rs`, `graph.rs` | gix로 커밋·참조 읽기, 그래프 줄 배치 |
 | `guide.rs` | git 오류 → 한국어 안내와 해결 버튼(`Fix`) |
-| `stage_parts.rs`, `conflict.rs` | 덩어리·줄 단위 준비, amend, 충돌 해결 |
+| `stage_parts.rs`, `conflict.rs` | 변경 구간·줄 단위 준비, amend, 충돌 해결 |
 | `remote.rs`, `progress.rs`, `askpass.rs` | 원격 고르기, 진행률·취소가 있는 네트워크 작업, 로그인 입력창 |
 | `ai.rs`, `ai_prompt.rs` | AI 도구 실행(Claude Code·Codex·Gemini·직접 명령)과 프롬프트 만들기 |
 | `worktree.rs`, `watch.rs`, `scan.rs` | worktree 목록, 바깥 변화 감지, 저장소 찾기 |
