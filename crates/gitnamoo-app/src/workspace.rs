@@ -8,7 +8,7 @@ use gpui::{
     Styled, Subscription, Window, div, prelude::*, px,
 };
 
-use crate::picker::{Picked, Picker};
+use crate::picker::{Picked, PickedMany, Picker};
 use crate::code_view::{CodeMode, CodeSpec, CodeView, OpenInTab};
 use gpui::Focusable;
 use crate::view::{OpenRepoTab, RepoView};
@@ -20,7 +20,7 @@ const TRAFFIC_LIGHTS_W: f32 = if cfg!(target_os = "macos") { 78.0 } else { 8.0 }
 
 #[allow(dead_code)] // Subscriptions are held only to keep them alive.
 enum Tab {
-    Picker(Entity<Picker>, Subscription),
+    Picker(Entity<Picker>, (Subscription, Subscription)),
     Repo(Entity<RepoView>, (Subscription, Subscription, Subscription)),
     /// A single file opened from the commit inspector.
     Code(Entity<CodeView>),
@@ -97,7 +97,27 @@ impl Workspace {
                 this.activate(ix, window, cx);
             }
         });
-        Tab::Picker(picker, sub)
+        // Several repositories picked at once: the first replaces the new-tab
+        // screen, the rest open right after it.
+        let many = cx.subscribe_in(&picker, window, |this, picker, ev: &PickedMany, window, cx| {
+            let Some(ix) = this.tabs.iter().position(|t| matches!(t, Tab::Picker(p, _) if p == picker)) else { return };
+            let mut first = true;
+            let mut at = ix;
+            for path in ev.0.clone() {
+                let tab = this.make_repo(path, window, cx);
+                if first {
+                    this.tabs[ix] = tab;
+                    first = false;
+                } else {
+                    at += 1;
+                    this.tabs.insert(at, tab);
+                }
+            }
+            if !first {
+                this.activate(ix, window, cx);
+            }
+        });
+        Tab::Picker(picker, (sub, many))
     }
 
     fn make_repo(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Tab {
