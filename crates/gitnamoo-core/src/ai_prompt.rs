@@ -1,6 +1,7 @@
 //! Pure text helpers for the AI features: shrinking diffs to a size an AI tool
 //! accepts, building the prompts, and tidying what the tool answers.
 
+use crate::ai::Provider;
 use crate::guide::{self, Guide};
 
 /// Largest diff (in bytes) handed to an AI tool.
@@ -272,6 +273,49 @@ pub fn split_message(message: &str) -> (String, String) {
     }
 }
 
+/// Turn an AI tool failure (`raw`, the error text from [`crate::ai::ask`])
+/// into a Korean message that says what to do: log in, install the tool, or
+/// try again later. Anything else keeps the usual wording plus the first line
+/// of what the tool printed.
+pub fn friendly_error(provider: Provider, raw: &str) -> String {
+    const FAILED: &str = "AI 도구가 실패했습니다";
+    let raw = raw.trim();
+    // Already-friendly messages from the runner: cancel, not-found, empty answer.
+    if !raw.starts_with(FAILED) && !raw.contains("답이 오지 않아") {
+        return raw.to_string();
+    }
+    if raw.contains("답이 오지 않아") {
+        return format!(
+            "AI 도구가 제한 시간 안에 답하지 않아 멈췄습니다. 바뀐 내용이 크면 시간이 오래 걸릴 수 있습니다. 잠시 뒤 다시 시도하세요. ({})",
+            raw
+        );
+    }
+    // Text the tool printed, after "AI 도구가 실패했습니다 (code): ".
+    let detail = raw.split_once("): ").map_or("", |(_, d)| d);
+    let lower = detail.to_lowercase();
+    let login_words = ["not logged in", "/login", "please login", "please log in", "log in again", "unauthorized", "unauthenticated", "authentication", "not authenticated", "invalid api key", "api key", "api_key", "auth method", "auth login", "codex login", "401"];
+    if login_words.iter().any(|w| lower.contains(w)) {
+        return match provider {
+            Provider::Claude => "Claude Code에 로그인되어 있지 않습니다. 터미널에서 `claude` 를 실행해 /login 으로 로그인한 뒤 다시 시도하세요.".into(),
+            Provider::Codex => "Codex에 로그인되어 있지 않습니다. 터미널에서 `codex login` 을 실행해 로그인한 뒤 다시 시도하세요.".into(),
+            Provider::Gemini => "Gemini에 로그인되어 있지 않습니다. 터미널에서 `gemini` 를 실행해 로그인한 뒤 다시 시도하세요.".into(),
+            Provider::Custom => "AI 도구에 로그인되어 있지 않습니다. 터미널에서 그 도구에 로그인한 뒤 다시 시도하세요.".into(),
+        };
+    }
+    let not_found = ["command not found", "not recognized as an internal", "no such file or directory", "(127)"];
+    if not_found.iter().any(|w| lower.contains(w) || raw.contains(w)) {
+        return match provider {
+            Provider::Custom => "설정에 입력한 AI 명령을 찾지 못했습니다. 명령이 설치되어 있는지, 이름이 맞는지 확인하세요.".into(),
+            p => format!("{}을(를) 찾지 못했습니다. 설치하려면 터미널에서 `{}` 를 실행하세요.", p.label(), p.install_hint()),
+        };
+    }
+    let first = detail.lines().map(str::trim).find(|l| !l.is_empty());
+    match first {
+        Some(line) => format!("{FAILED}: {line}"),
+        None => format!("{FAILED}."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,5 +402,31 @@ mod tests {
     fn split_message_parts() {
         assert_eq!(split_message("title"), ("title".into(), String::new()));
         assert_eq!(split_message("title\n\nline 1\nline 2\n"), ("title".into(), "line 1\nline 2".into()));
+    }
+
+    #[test]
+    fn friendly_errors() {
+        let raw = "AI 도구가 실패했습니다 (1): Not logged in · Please run /login";
+        let m = friendly_error(Provider::Claude, raw);
+        assert!(m.starts_with("Claude Code에 로그인되어 있지 않습니다") && m.contains("`claude`") && m.contains("/login"), "{m}");
+        let m = friendly_error(Provider::Codex, "AI 도구가 실패했습니다 (1): Error: Not authenticated. Run codex login");
+        assert!(m.starts_with("Codex에 로그인") && m.contains("codex login"), "{m}");
+        let m = friendly_error(Provider::Gemini, "AI 도구가 실패했습니다 (41): Please set an Auth method or GEMINI_API_KEY");
+        assert!(m.starts_with("Gemini에 로그인"), "{m}");
+
+        let m = friendly_error(Provider::Custom, "AI 도구가 실패했습니다 (127): sh: mytool: command not found");
+        assert!(m.contains("명령을 찾지 못했습니다"), "{m}");
+        let m = friendly_error(Provider::Claude, "AI 도구가 실패했습니다 (127): env: node: No such file or directory");
+        assert!(m.contains("npm install -g @anthropic-ai/claude-code"), "{m}");
+
+        let m = friendly_error(Provider::Claude, "180초 안에 답이 오지 않아 멈췄습니다.");
+        assert!(m.contains("잠시 뒤 다시 시도하세요"), "{m}");
+
+        let m = friendly_error(Provider::Claude, "AI 도구가 실패했습니다 (2): \n  boom happened\nstack line\n");
+        assert_eq!(m, "AI 도구가 실패했습니다: boom happened");
+        assert_eq!(friendly_error(Provider::Claude, "AI 도구가 실패했습니다 (2): "), "AI 도구가 실패했습니다.");
+        // Messages that are already friendly stay as they are.
+        assert_eq!(friendly_error(Provider::Claude, "취소했습니다."), "취소했습니다.");
+        assert_eq!(friendly_error(Provider::Claude, "AI 도구가 빈 답을 보냈습니다."), "AI 도구가 빈 답을 보냈습니다.");
     }
 }

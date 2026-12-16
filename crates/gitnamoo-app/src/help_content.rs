@@ -151,7 +151,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         paras: &[
             "왼쪽 사이드바 맨 위의 작업사항은 아직 커밋하지 않은 변경을, 커밋들은 커밋 그래프를 보여 줍니다.",
-            "그 아래에는 브랜치·원격·태그·임시저장 목록이 있습니다. 제목을 누르면 접고 펼 수 있고, 오른쪽 끝을 끌어 너비를 바꿀 수 있습니다.",
+            "그 아래에는 브랜치·원격 브랜치·원격 저장소·태그·임시저장 목록이 있습니다. 제목을 누르면 접고 펼 수 있고, 오른쪽 끝을 끌어 너비를 바꿀 수 있습니다.",
         ],
         shortcuts: &["gitnamoo::ShowChanges", "gitnamoo::ShowCommits", "gitnamoo::ToggleSidebar"],
         screen: Some(Screen::Commits),

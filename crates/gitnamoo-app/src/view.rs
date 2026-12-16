@@ -1982,7 +1982,7 @@ impl RepoView {
             .child(self.render_branch_filter());
 
         for (kind, key, title) in
-            [(RefKind::Local, "local", "브랜치"), (RefKind::Remote, "remote", "원격"), (RefKind::Tag, "tag", "태그")]
+            [(RefKind::Local, "local", "브랜치"), (RefKind::Remote, "remote", "원격 브랜치"), (RefKind::Tag, "tag", "태그")]
         {
             let items: Vec<&RefLabel> = self.refs.iter().filter(|r| r.kind == kind).collect();
             if items.is_empty() {

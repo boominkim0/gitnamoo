@@ -62,8 +62,14 @@ impl ChangesView {
             }
             Some(RowTarget::Line(..)) if matches!(line.kind, LineKind::Added | LineKind::Removed) => {
                 let picked = self.picked_rows.contains(&ix);
-                let mut tint = theme::accent();
-                tint.a = 0.22;
+                // A picked line gets a tint over the whole row and a strong
+                // gutter, so it stands out from the added/removed colors.
+                let dark = theme::is_dark();
+                let mut row_tint = theme::accent();
+                row_tint.a = if dark { 0.24 } else { 0.16 };
+                let mut gutter_tint = theme::accent();
+                gutter_tint.a = if dark { 0.6 } else { 0.45 };
+                let highlight = picked.then(|| div().absolute().top_0().left_0().size_full().bg(row_tint));
                 let gutter = div()
                     .absolute()
                     .top_0()
@@ -71,7 +77,7 @@ impl ChangesView {
                     .h_full()
                     .w(px(GUTTER_W))
                     .cursor_pointer()
-                    .when(picked, |d| d.bg(tint).border_l_2().border_color(theme::accent()))
+                    .when(picked, |d| d.bg(gutter_tint).border_l_4().border_color(theme::accent()))
                     .when(!picked, |d| d.hover(|s| s.bg(theme::hover())))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -80,7 +86,7 @@ impl ChangesView {
                             this.click_line(ix, ev.modifiers.shift, cx);
                         }),
                     );
-                div().relative().w_full().child(row).child(gutter).into_any_element()
+                div().relative().w_full().child(row).children(highlight).child(gutter).into_any_element()
             }
             _ => row,
         }

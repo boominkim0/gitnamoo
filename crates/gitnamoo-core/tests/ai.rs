@@ -37,9 +37,13 @@ fn custom_command_gets_prompt_on_stdin() {
     let prompt = format!("```\n{}\n```", "가".repeat(200_000));
     let out = ai::ask(&custom("cat"), &dir, &prompt, &Cancel::new()).unwrap();
     assert_eq!(out, "가".repeat(200_000), "code fence removed, text intact");
-    // Runs in the repository folder.
+    // Runs in the app's own scratch folder, never in the repository, so tool
+    // hooks can't leave files in the working tree.
     let pwd = ai::ask(&custom("pwd"), &dir, "", &Cancel::new()).unwrap();
-    assert_eq!(Path::new(&pwd).canonicalize().unwrap(), dir.canonicalize().unwrap());
+    assert_eq!(Path::new(&pwd).canonicalize().unwrap(), ai::scratch_dir().canonicalize().unwrap());
+    ai::ask(&custom("touch hook-left-this; echo ok"), &dir, "", &Cancel::new()).unwrap();
+    assert!(!dir.join("hook-left-this").exists());
+    let _ = std::fs::remove_file(ai::scratch_dir().join("hook-left-this"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

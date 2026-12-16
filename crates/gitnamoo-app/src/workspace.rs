@@ -64,6 +64,8 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     tab_scroll: ScrollHandle,
+    /// Scroll position of the settings card body.
+    settings_scroll: ScrollHandle,
     /// The manual, while it is open.
     help: Option<(Entity<HelpView>, Subscription)>,
     /// The first-run tour, while it runs.
@@ -82,6 +84,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             tab_scroll: ScrollHandle::new(),
+            settings_scroll: ScrollHandle::new(),
             help: None,
             tour: None,
             tour_seen,
@@ -603,6 +606,7 @@ impl Workspace {
             .key_context("Settings")
             .on_action(cx.listener(Self::close_settings))
             .w(px(460.))
+            .max_h_full()
             .flex()
             .flex_col()
             .px(px(22.))
@@ -654,7 +658,17 @@ impl Workspace {
                             .on_click(cx.listener(|this, _, window, cx| this.close_settings(&CloseSettings, window, cx))),
                     ),
             )
-            .child(row("테마").child(modes))
+            .child({
+                // The rows scroll inside the card; the title and close button stay put.
+                let body = div()
+                    .id("settings-body")
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.settings_scroll)
+                    .child(row("테마").child(modes))
             .children(self.ai_settings.clone().map(|ai| row("AI 도구").child(div().flex_1().min_w_0().child(ai))))
             .child(row("사진").child(update_check::gravatar_setting(cx)))
             .child(crate::agents_settings::settings_row())
@@ -705,6 +719,15 @@ impl Workspace {
                         .child(settings_link("settings-tour", "튜토리얼 다시 보기", cx.listener(|this, _, window, cx| this.start_tour(window, cx)))),
                 ),
             );
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_1()
+                    .min_h_0()
+                    .child(body)
+                    .child(crate::scrollbar::Scrollbar::vertical("settings-sb", self.settings_scroll.clone()))
+            });
 
         Some(
             gpui::deferred(
@@ -717,6 +740,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .p(px(24.))
                     .bg(theme::overlay())
                     .occlude()
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_settings(&CloseSettings, window, cx)))

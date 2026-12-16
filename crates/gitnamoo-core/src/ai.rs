@@ -312,13 +312,26 @@ pub fn run_process(mut cmd: Command, input: &str, timeout: Duration, cancel: &Ca
     Ok(stdout)
 }
 
-/// Build the command for `cfg`, run it in `workdir` with `prompt` on stdin,
-/// and return the tidied answer.
+/// Build the command for `cfg`, run it with `prompt` on stdin, and return the
+/// tidied answer. The tool runs in [`scratch_dir`], not in `workdir`: the
+/// prompt already carries the git content it needs, and running inside the
+/// repository lets the user's own tool hooks drop files (e.g. `.omc/`) there.
 pub fn ask(cfg: &AiConfig, workdir: &Path, prompt: &str, cancel: &Cancel) -> Result<String> {
     ask_with_timeout(cfg, workdir, prompt, cancel, TIMEOUT)
 }
 
-pub fn ask_with_timeout(cfg: &AiConfig, workdir: &Path, prompt: &str, cancel: &Cancel, timeout: Duration) -> Result<String> {
+/// Folder the AI tools run in, created on demand (falls back to the system
+/// temporary folder if it can't be made).
+pub fn scratch_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join("gitnamoo-ai");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        dir
+    } else {
+        std::env::temp_dir()
+    }
+}
+
+pub fn ask_with_timeout(cfg: &AiConfig, _workdir: &Path, prompt: &str, cancel: &Cancel, timeout: Duration) -> Result<String> {
     let last_message = std::env::temp_dir().join(format!("gitnamoo-ai-{}-{}.txt", std::process::id(), unique()));
     let mut cmd = match cfg.provider {
         Provider::Custom => {
@@ -357,7 +370,7 @@ pub fn ask_with_timeout(cfg: &AiConfig, workdir: &Path, prompt: &str, cancel: &C
             c
         }
     };
-    cmd.current_dir(workdir).env("NO_COLOR", "1");
+    cmd.current_dir(scratch_dir()).env("NO_COLOR", "1");
     let res = run_process(cmd, prompt, timeout, cancel);
     let from_file = std::fs::read_to_string(&last_message).ok();
     let _ = std::fs::remove_file(&last_message);

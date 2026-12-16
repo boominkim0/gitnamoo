@@ -178,8 +178,10 @@ impl Render for TourView {
         let (cx0, cy0) = tour_steps::card_origin(hole, (CARD_W, CARD_H), win);
         let p = self.progress;
 
+        // Dim enough that the spotlight clearly stands out on a dark screen too.
+        let dim = if theme::is_dark() { gpui::rgba(0x000000a8) } else { gpui::rgba(0x1a1a1466) };
         let band = |x: f32, y: f32, w: f32, h: f32| {
-            div().absolute().left(px(x)).top(px(y)).w(px(w.max(0.))).h(px(h.max(0.))).bg(theme::overlay_strong())
+            div().absolute().left(px(x)).top(px(y)).w(px(w.max(0.))).h(px(h.max(0.))).bg(dim)
         };
         let mut root = div()
             .id("tour")

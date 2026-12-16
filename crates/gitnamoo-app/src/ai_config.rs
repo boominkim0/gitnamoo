@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use gitnamoo_core::ai::{self, AiConfig, Cancel, Provider};
+use gitnamoo_core::ai_prompt;
 use gpui::{Context, PromptLevel, Window};
 
 use crate::recent;
@@ -145,15 +146,14 @@ pub fn run<T: 'static>(
         let res = cx
             .background_executor()
             .spawn(async move {
-                let cfg = resolve()?;
-                let prompt = build(&workdir)?;
+                let cfg = resolve().map_err(|e| format!("{e:#}"))?;
+                let prompt = build(&workdir).map_err(|e| format!("{e:#}"))?;
                 if c.is_cancelled() {
-                    anyhow::bail!("취소했습니다.");
+                    return Err("취소했습니다.".to_string());
                 }
-                ai::ask(&cfg, &workdir, &prompt, &c)
+                ai::ask(&cfg, &workdir, &prompt, &c).map_err(|e| ai_prompt::friendly_error(cfg.provider, &format!("{e:#}")))
             })
-            .await
-            .map_err(|e| format!("{e:#}"));
+            .await;
         this.update(cx, |t, cx| done(t, res, cx)).ok();
     })
     .detach();
