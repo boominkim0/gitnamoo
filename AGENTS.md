@@ -26,6 +26,7 @@ scripts/bundle-macos.sh                # target/release/gitnamoo.app
 | `remote.rs`, `progress.rs`, `askpass.rs` | 원격 고르기, 진행률·취소가 있는 네트워크 작업, 로그인 입력창 |
 | `ai.rs`, `ai_prompt.rs` | AI 도구 실행(Claude Code·Codex·Gemini·직접 명령)과 프롬프트 만들기 |
 | `worktree.rs`, `watch.rs`, `scan.rs` | worktree 목록, 바깥 변화 감지, 저장소 찾기 |
+| `history.rs`, `undo.rs`, `rebase_plan.rs` | 커밋 검색·파일 이력·blame·태그·서명·서브모듈, 실행 취소·reflog, 커밋 정리(rebase -i) 계획 |
 
 `crates/gitnamoo-app` — gpui 화면.
 | 파일 | 하는 일 |
@@ -34,6 +35,7 @@ scripts/bundle-macos.sh                # target/release/gitnamoo.app
 | `workspace.rs` | 창 전체: 탭 막대, 설정 창, 도움말·튜토리얼 겹침 |
 | `view.rs` | 저장소 탭 본체: 도구 막대, 사이드바, 커밋 목록, 정보 칸. 크므로 새 기능은 아래처럼 자식 모듈로 |
 | `remote_view.rs`, `agents_view.rs` | `view.rs`의 자식 모듈(`#[path]`)로 `RepoView`를 확장 |
+| `history_*.rs` | `view.rs`의 자식 모듈: 커밋 검색(`history_search`), 파일 이력·blame·작업 기록 창(`history_panels`), 실행 취소 알림·태그·서명·서브모듈(`history_extras`), 커밋 정리(`history_rebase`) |
 | `changes.rs` + `changes_*.rs` | 작업사항 화면과 그 자식 모듈(줄 준비, amend, 충돌) |
 | `code_view.rs` | 코드 보기(변경·비교·수정 전·후) |
 | `picker.rs` + `bulk_register.rs` | 새 탭 화면, 저장소 일괄 등록 |

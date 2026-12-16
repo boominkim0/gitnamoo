@@ -137,12 +137,16 @@ impl Render for AiChanges {
             (Kind::Message, "ai-message", "AI로 메시지 쓰기", "쓰는 중… 취소"),
             (Kind::Summary, "ai-summary", "지금 변경 요약", "요약 중… 취소"),
         ] {
-            buttons = buttons.child(small_button(
+            let button = small_button(
                 id.into(),
                 if running == Some(kind) { busy } else { idle },
                 running.is_some() && running != Some(kind),
                 cx.listener(move |this, _, window, cx| this.click(kind, window, cx)),
-            ));
+            );
+            buttons = match kind {
+                Kind::Message => buttons.child(div().relative().child(button).child(crate::tour_view::anchor("ai-message"))),
+                Kind::Summary => buttons.child(button),
+            };
         }
         let summary = self.summary.clone();
         div()

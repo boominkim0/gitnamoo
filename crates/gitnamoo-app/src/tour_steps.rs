@@ -18,10 +18,12 @@ pub struct Step {
     pub screen: Option<Screen>,
     /// `false` hides the step until its feature ships.
     pub available: bool,
+    /// Shown only while an AI tool is chosen (its button is hidden otherwise).
+    pub needs_ai: bool,
 }
 
 const fn step(target: &'static str, title: &'static str, body: &'static str, screen: Option<Screen>) -> Step {
-    Step { target: Some(target), title, body, screen, available: true }
+    Step { target: Some(target), title, body, screen, available: true, needs_ai: false }
 }
 
 pub const STEPS: &[Step] = &[
@@ -50,11 +52,26 @@ pub const STEPS: &[Step] = &[
         Some(Screen::Commits),
     ),
     step(
+        "history-tools",
+        "커밋 검색과 작업 기록",
+        "⌘F(Windows는 Ctrl+F)로 메시지·작성자·해시나 path:파일경로로 커밋을 찾습니다. 작업 기록 버튼에서는 브랜치가 옮겨 다닌 기록을 보고 그 시점으로 되돌아갈 수 있습니다.",
+        Some(Screen::Commits),
+    ),
+    step(
         "main",
         "준비하고 커밋하기",
         "작업사항에서 커밋에 넣을 파일의 \"준비\"를 누르고, 아래에 메시지를 적은 뒤 \"커밋\"을 누릅니다. 준비됨에 있는 파일만 커밋에 들어갑니다.",
         Some(Screen::Changes),
     ),
+    Step {
+        needs_ai: true,
+        ..step(
+            "ai-message",
+            "AI로 메시지 쓰기",
+            "파일을 준비한 뒤 이 버튼을 누르면 AI 도구가 준비된 변경을 읽고 커밋 메시지 초안을 채웁니다. 확인하고 고친 뒤 커밋합니다. 쓸 도구는 설정에서 고릅니다.",
+            Some(Screen::Changes),
+        )
+    },
     step(
         "terminal-button",
         "터미널",
@@ -71,7 +88,12 @@ pub const STEPS: &[Step] = &[
 
 /// The steps that are shown.
 pub fn steps() -> Vec<&'static Step> {
-    STEPS.iter().filter(|s| s.available).collect()
+    steps_for(crate::ai_config::enabled())
+}
+
+/// The shown steps, with or without the AI steps.
+fn steps_for(ai: bool) -> Vec<&'static Step> {
+    STEPS.iter().filter(|s| s.available && (ai || !s.needs_ai)).collect()
 }
 
 /// Where the tour is. `None` from `next` means it finished.
@@ -178,11 +200,19 @@ mod tests {
 
     #[test]
     fn steps_cover_the_tour() {
-        let titles: Vec<&str> = steps().iter().map(|s| s.title).collect();
-        assert_eq!(titles.len(), 7);
+        let titles: Vec<&str> = steps_for(true).iter().map(|s| s.title).collect();
+        assert_eq!(titles.len(), 9);
         assert_eq!(titles[0], "도구 막대");
         assert_eq!(*titles.last().unwrap(), "설정과 도움말");
-        assert!(steps().iter().any(|s| s.screen == Some(Screen::Changes)));
+        // New feature steps sit right after the screen they belong to.
+        let at = |t: &str| titles.iter().position(|x| *x == t).unwrap();
+        assert_eq!(at("커밋 검색과 작업 기록"), at("커밋 그래프와 정보 칸") + 1);
+        assert_eq!(at("AI로 메시지 쓰기"), at("준비하고 커밋하기") + 1);
+        // Without an AI tool the AI step is skipped.
+        let plain: Vec<&str> = steps_for(false).iter().map(|s| s.title).collect();
+        assert_eq!(plain.len(), 8);
+        assert!(!plain.contains(&"AI로 메시지 쓰기"));
+        assert!(steps_for(true).iter().any(|s| s.screen == Some(Screen::Changes)));
         // Each step is a short card.
         assert!(STEPS.iter().all(|s| !s.body.is_empty() && s.body.chars().count() < 160));
     }

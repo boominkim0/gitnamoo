@@ -1256,7 +1256,12 @@ impl RepoView {
                     .child(toolbar_button("stash", icons::STASH, "임시저장", "Stash", None, busy, cx.listener(|this, _, w, cx| this.stash(&Stash, w, cx))))
                     .child(tour_view::anchor("sync-buttons")),
             )
-            .child(toolbar_button("reflog", icons::LIST, "작업 기록", "Reflog", None, false, cx.listener(|this, _, w, cx| this.show_reflog(&history_search::ShowReflog, w, cx))))
+            .child(
+                div()
+                    .relative()
+                    .child(toolbar_button("reflog", icons::LIST, "작업 기록", "Reflog", None, false, cx.listener(|this, _, w, cx| this.show_reflog(&history_search::ShowReflog, w, cx))))
+                    .child(tour_view::anchor("history-tools")),
+            )
             .child(div().flex_1().min_w_0().flex().justify_end().text_sm().child(status))
             .child(
                 div()
