@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gitnamoo_core::{cli, date};
 use gpui::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Subscription, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Subscription, FontWeight, InteractiveElement, IntoElement,
     ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
     Window, div, prelude::*, px,
 };
@@ -14,8 +14,15 @@ use gpui::{
 use crate::input::{EnterPressed, TextInput};
 use crate::{recent, scrollbar, theme};
 
+#[path = "bulk_register.rs"]
+mod bulk_register;
+use bulk_register::{BulkEvent, BulkPanel};
+
 /// Emitted when the user opens a repository.
 pub struct Picked(pub PathBuf);
+
+/// Emitted when the user opens several repositories at once.
+pub struct PickedMany(pub Vec<PathBuf>);
 
 const RECENT_SHOWN: usize = 10;
 const README_MAX_BYTES: u64 = 128 * 1024;
@@ -45,10 +52,15 @@ pub struct Picker {
     info_scroll: gpui::ScrollHandle,
     /// Collapsed sidebar sections: "recent", "folders", or a work-folder path.
     collapsed: HashSet<String>,
+    /// Repositories added with "모든 저장소 등록" (bulk_register.rs).
+    registered: Vec<PathBuf>,
+    /// The "모든 저장소 등록" panel, shown on the right while open.
+    bulk: Option<(Entity<BulkPanel>, Subscription)>,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<Picked> for Picker {}
+impl EventEmitter<PickedMany> for Picker {}
 
 impl Picker {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -81,6 +93,8 @@ impl Picker {
             found: Vec::new(),
             scanning: false,
             info: None,
+            registered: bulk_register::openable_paths(),
+            bulk: None,
         };
         this.rescan(cx);
         if let Some(p) = this.selected.clone() {
@@ -105,6 +119,7 @@ impl Picker {
         self.recent
             .iter()
             .chain(self.found.iter().flatten())
+            .chain(self.registered.iter())
             .filter(|p| seen.insert((*p).clone()))
             .filter(|p| q.is_empty() || p.display().to_string().to_lowercase().contains(&q))
             .cloned()
@@ -200,6 +215,30 @@ impl Picker {
         .detach();
     }
 
+    fn open_bulk(&mut self, cx: &mut Context<Self>) {
+        if self.bulk.is_some() {
+            return;
+        }
+        let panel = cx.new(BulkPanel::new);
+        let sub = cx.subscribe(&panel, |this, _, ev: &BulkEvent, cx| match ev {
+            BulkEvent::Open(paths) => cx.emit(PickedMany(paths.clone())),
+            BulkEvent::Close => {
+                this.bulk = None;
+                cx.notify();
+            }
+            BulkEvent::FoldersChanged => {
+                this.folders = recent::work_folders();
+                this.rescan(cx);
+            }
+            BulkEvent::Registered => {
+                this.registered = bulk_register::openable_paths();
+                cx.notify();
+            }
+        });
+        self.bulk = Some((panel, sub));
+        cx.notify();
+    }
+
     fn select(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.selected = Some(path.clone());
         cx.notify();
@@ -241,6 +280,7 @@ impl Picker {
                 if ev.click_count() >= 2 {
                     cx.emit(Picked(p.clone()));
                 } else {
+                    this.bulk = None;
                     this.select(p.clone(), cx);
                 }
             }))
@@ -280,6 +320,23 @@ impl Picker {
                         .justify_center()
                         .child(if cfg!(target_os = "macos") { "다른 폴더 열기…  ⌘O" } else { "다른 폴더 열기…  Ctrl+O" })
                         .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
+                ).child(
+                    div()
+                        .id("bulk-open-panel")
+                        .px_3()
+                        .py(px(5.))
+                        .rounded_md()
+                        .text_sm()
+                        .border_1()
+                        .border_color(theme::border())
+                        .when(self.bulk.is_some(), |d| d.bg(theme::selection()))
+                        .when(self.bulk.is_none(), |d| d.bg(theme::bg()))
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .flex()
+                        .justify_center()
+                        .child("모든 저장소 등록…")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_bulk(cx))),
                 ),
             )
     }
@@ -319,6 +376,16 @@ impl Picker {
             }
         }
 
+        if !self.registered.is_empty() {
+            let open = !self.collapsed.contains("registered");
+            list = list.child(toggle_header("registered", format!("등록한 저장소 ({})", self.registered.len()), open, None, cx));
+            if open {
+                for (i, p) in self.registered.clone().iter().enumerate() {
+                    list = list.child(self.repo_row(SharedString::from(format!("registered-{i}")), p, cx));
+                }
+            }
+        }
+
         let folders_open = !self.collapsed.contains("folders");
         let buttons = div()
             .flex()
@@ -334,6 +401,29 @@ impl Picker {
         if self.folders.is_empty() {
             list = list.child(
                 div().px_4().text_sm().text_color(theme::text_muted()).child("'+ 폴더'로 저장소를 모아둔 폴더를 추가하세요"),
+            );
+        }
+        // First run: point at the usual repository folders in the home folder.
+        let suggested = bulk_register::suggestions(&self.folders);
+        if self.registered.is_empty() && !suggested.is_empty() {
+            let names: Vec<String> = suggested.iter().take(3).map(|p| tilde(p)).collect();
+            list = list.child(
+                div()
+                    .id("bulk-suggest-hint")
+                    .mx_2()
+                    .my_1()
+                    .px_2()
+                    .py(px(6.))
+                    .rounded_md()
+                    .border_1()
+                    .border_dashed()
+                    .border_color(theme::border())
+                    .text_xs()
+                    .text_color(theme::text_soft())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .child(format!("{} 에서 저장소를 한 번에 찾아 등록하려면 누릅니다.", names.join(", ")))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_bulk(cx))),
             );
         }
         for (fi, folder) in self.folders.clone().iter().enumerate() {
@@ -857,8 +947,12 @@ impl Render for Picker {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.render_info(cx))
-                    .child(scrollbar::Scrollbar::vertical("picker-info-sb", self.info_scroll.clone())),
+                    .map(|d| match &self.bulk {
+                        Some((panel, _)) => d.child(panel.clone()),
+                        None => d
+                            .child(self.render_info(cx))
+                            .child(scrollbar::Scrollbar::vertical("picker-info-sb", self.info_scroll.clone())),
+                    }),
             )
     }
 }

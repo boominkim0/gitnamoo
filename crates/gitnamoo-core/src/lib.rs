@@ -13,6 +13,9 @@ pub mod progress;
 pub mod remote;
 pub mod repo;
 pub mod stage_parts;
+pub mod scan;
+pub mod watch;
+pub mod worktree;
 
 pub use gix::ObjectId;
 pub use repo::{CommitDetail, CommitSummary, History, RefKind, RefLabel, Repo};
