@@ -1,0 +1,868 @@
+//! The manual's content: sections, entries, the shortcut list and the glossary.
+//!
+//! Everything here is plain data so a new feature only needs a new `Entry`.
+//! Entries for features that are still being built carry `available: false`
+//! and stay hidden (TOC, search, tour) until someone flips the flag.
+
+use gitnamoo_core::guide::{self, Guide};
+
+/// A place in the app a help entry or tour step can take the user to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Screen {
+    /// 작업사항 (needs an open repository tab).
+    Changes,
+    /// 커밋들 (needs an open repository tab).
+    Commits,
+    /// The built-in terminal (needs an open repository tab).
+    Terminal,
+    Settings,
+    NewTab,
+    /// Start the first-run tour again.
+    Tour,
+}
+
+impl Screen {
+    /// Whether the screen lives inside a repository tab.
+    pub fn needs_repo(self) -> bool {
+        matches!(self, Screen::Changes | Screen::Commits | Screen::Terminal)
+    }
+
+    /// Label of the "이 화면 열기" button.
+    pub fn button_label(self) -> &'static str {
+        match self {
+            Screen::Changes => "작업사항 열기",
+            Screen::Commits => "커밋들 열기",
+            Screen::Terminal => "터미널 열기",
+            Screen::Settings => "설정 열기",
+            Screen::NewTab => "새 탭 열기",
+            Screen::Tour => "튜토리얼 다시 보기",
+        }
+    }
+}
+
+/// Text the entry body gets from somewhere else, so it never drifts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extra {
+    None,
+    /// The Git term table from README.md.
+    Glossary,
+    /// The shortcut table, read from the registered key bindings.
+    Shortcuts,
+    /// The explanation `guide::explain(op, log)` gives for this git output.
+    Guide { op: &'static str, log: &'static str },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Section {
+    pub id: &'static str,
+    pub title: &'static str,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Entry {
+    pub id: &'static str,
+    /// `Section::id` this entry is listed under.
+    pub section: &'static str,
+    pub title: &'static str,
+    /// Short paragraphs.
+    pub paras: &'static [&'static str],
+    /// Numbered steps (may be empty).
+    pub steps: &'static [&'static str],
+    /// Action names (`namespace::Action`) whose key bindings are shown.
+    pub shortcuts: &'static [&'static str],
+    /// The "이 화면 열기" target, if there is one.
+    pub screen: Option<Screen>,
+    pub extra: Extra,
+    /// `false` hides the entry until the feature ships.
+    pub available: bool,
+}
+
+const fn entry(id: &'static str, section: &'static str, title: &'static str) -> Entry {
+    Entry { id, section, title, paras: &[], steps: &[], shortcuts: &[], screen: None, extra: Extra::None, available: true }
+}
+
+/// A feature still being built: name and a sentence or two, hidden for now.
+const fn upcoming(id: &'static str, section: &'static str, title: &'static str, paras: &'static [&'static str]) -> Entry {
+    Entry { paras, available: false, ..entry(id, section, title) }
+}
+
+pub const SECTIONS: &[Section] = &[
+    Section { id: "start", title: "처음 시작하기" },
+    Section { id: "tour", title: "화면 둘러보기" },
+    Section { id: "commit", title: "준비와 커밋" },
+    Section { id: "sync", title: "받기와 올리기" },
+    Section { id: "branch", title: "브랜치와 병합" },
+    Section { id: "conflict", title: "충돌이 났을 때" },
+    Section { id: "stash", title: "임시저장" },
+    Section { id: "undo", title: "되돌리기·리셋" },
+    Section { id: "history", title: "기록 살펴보기" },
+    Section { id: "ai", title: "AI 도우미" },
+    Section { id: "repos", title: "저장소 관리" },
+    Section { id: "keys", title: "단축키" },
+    Section { id: "glossary", title: "Git 용어 사전" },
+    Section { id: "trouble", title: "문제 해결" },
+];
+
+pub const ENTRIES: &[Entry] = &[
+    // ------------------------------------------------------------ 처음 시작하기
+    Entry {
+        paras: &[
+            "gitnamoo는 Git 명령을 몰라도 쓸 수 있는 한국어 Git 클라이언트입니다. 저장소 하나가 탭 하나에 열립니다.",
+            "컴퓨터에 Git이 설치되어 있어야 합니다. 로그인과 설정은 평소 쓰는 Git 설정을 그대로 씁니다.",
+        ],
+        steps: &[
+            "새 탭에서 최근 저장소나 작업 폴더의 저장소를 고릅니다.",
+            "목록에 없으면 \"다른 폴더 열기…\"로 저장소 폴더를 직접 고릅니다.",
+            "저장소가 열리면 왼쪽 사이드바에서 작업사항과 커밋들을 오가며 작업합니다.",
+        ],
+        shortcuts: &["gitnamoo::NewTab", "gitnamoo::OpenRepo"],
+        screen: Some(Screen::NewTab),
+        ..entry("open-repo", "start", "저장소 열기")
+    },
+    Entry {
+        paras: &[
+            "처음 저장소를 열면 화면의 각 부분을 차례로 비추며 설명하는 튜토리얼이 나옵니다.",
+            "언제든 설정이나 이 도움말에서 다시 볼 수 있습니다. 튜토리얼 중에는 ←/→로 이동하고 Esc로 건너뜁니다.",
+        ],
+        screen: Some(Screen::Tour),
+        ..entry("tour-again", "start", "튜토리얼 다시 보기")
+    },
+    Entry {
+        paras: &["저장소마다 탭을 열어 오갈 수 있습니다. 탭을 끌어 순서를 바꿀 수 있고, 다음에 앱을 열면 열어 둔 탭이 그대로 돌아옵니다."],
+        shortcuts: &["gitnamoo::NewTab", "gitnamoo::CloseTab", "gitnamoo::NextTab", "gitnamoo::PrevTab"],
+        ..entry("tabs", "start", "탭 쓰기")
+    },
+    Entry {
+        paras: &[
+            "오른쪽 위 톱니 버튼에서 테마(시스템·라이트·다크)를 고르고 지금 버전을 확인합니다.",
+            "새 버전은 설정의 \"GitHub에서 새 버전 받기\"로 받습니다. 받은 앱으로 바꿔 넣어도 설정과 최근 저장소 목록은 그대로 남습니다.",
+        ],
+        shortcuts: &["gitnamoo::OpenSettings"],
+        screen: Some(Screen::Settings),
+        ..entry("settings", "start", "설정과 업데이트")
+    },
+    // ----------------------------------------------------------- 화면 둘러보기
+    Entry {
+        paras: &[
+            "저장소 화면 맨 위에는 지금 브랜치 이름과 도구 막대가 있습니다.",
+            "최신화는 원격의 새 소식만 가져오고 내 파일은 건드리지 않습니다. 받기는 원격 커밋을 내 브랜치에 합치고, 올리기는 내 커밋을 원격에 올립니다. 임시저장은 하던 작업을 잠시 치워 둡니다.",
+            "받기·올리기 옆 숫자는 받을 커밋과 올릴 커밋의 개수입니다.",
+        ],
+        shortcuts: &["gitnamoo::Fetch", "gitnamoo::Pull", "gitnamoo::Push", "gitnamoo::Stash"],
+        ..entry("toolbar", "tour", "도구 막대")
+    },
+    Entry {
+        paras: &[
+            "왼쪽 사이드바 맨 위의 작업사항은 아직 커밋하지 않은 변경을, 커밋들은 커밋 그래프를 보여 줍니다.",
+            "그 아래에는 브랜치·원격·태그·임시저장 목록이 있습니다. 제목을 누르면 접고 펼 수 있고, 오른쪽 끝을 끌어 너비를 바꿀 수 있습니다.",
+        ],
+        shortcuts: &["gitnamoo::ShowChanges", "gitnamoo::ShowCommits", "gitnamoo::ToggleSidebar"],
+        screen: Some(Screen::Commits),
+        ..entry("sidebar", "tour", "사이드바")
+    },
+    Entry {
+        paras: &[
+            "브랜치와 병합이 나무 모양으로 그려집니다. 지금 브랜치는 먹색 줄기로, 다른 가지는 숲 색으로 보입니다.",
+            "커밋을 누르면 아래 정보 칸에 메시지, 작성자, 바뀐 파일이 나옵니다. 코드 탭에서는 파일을 변경·양옆 비교·수정 전·수정 후·현재 파일로 볼 수 있습니다.",
+            "⌘·Ctrl·⇧을 누른 채 여러 커밋을 고르면 한꺼번에 체리픽하거나 되돌릴 수 있습니다.",
+        ],
+        shortcuts: &["gitnamoo::SelectPrev", "gitnamoo::SelectNext", "gitnamoo::CopyText"],
+        screen: Some(Screen::Commits),
+        ..entry("graph", "tour", "커밋 그래프와 정보 칸")
+    },
+    Entry {
+        paras: &[
+            "저장소 폴더에서 열리는 터미널입니다. 앱에 없는 Git 명령도 여기서 바로 실행할 수 있습니다.",
+            "터미널을 숨겨도 안에서 돌던 작업은 계속됩니다. 왼쪽 가장자리를 끌어 너비를 바꿉니다.",
+        ],
+        shortcuts: &["gitnamoo::ToggleTerminal"],
+        screen: Some(Screen::Terminal),
+        ..entry("terminal", "tour", "내장 터미널")
+    },
+    // ------------------------------------------------------------- 준비와 커밋
+    Entry {
+        paras: &[
+            "작업사항 화면은 바뀐 파일을 \"준비 안 됨\"과 \"준비됨\"으로 나눠 보여 줍니다. 준비됨에 있는 파일만 다음 커밋에 들어갑니다.",
+        ],
+        steps: &[
+            "사이드바에서 작업사항을 누릅니다.",
+            "파일을 누르면 오른쪽에 바뀐 줄이 나옵니다. 내용을 확인합니다.",
+            "커밋에 넣을 파일이나 폴더의 \"준비\"를 누릅니다. 전부 넣으려면 \"모두 준비\"를 누릅니다.",
+            "아래 메시지 칸에 무엇을 바꿨는지 한 줄로 적고, 필요하면 설명 칸에 자세히 적습니다.",
+            "\"커밋\" 버튼을 누릅니다.",
+        ],
+        shortcuts: &["gitnamoo::ShowChanges", "gitnamoo::SelectAllFiles"],
+        screen: Some(Screen::Changes),
+        ..entry("stage-commit", "commit", "준비하고 커밋하기")
+    },
+    Entry {
+        paras: &["준비됨 목록에서 파일의 \"취소\"를 누르면 준비 안 됨으로 돌아갑니다. 파일 내용은 그대로 남습니다."],
+        screen: Some(Screen::Changes),
+        ..entry("unstage", "commit", "준비 취소하기")
+    },
+    upcoming(
+        "partial-stage",
+        "commit",
+        "일부 줄만 준비하기",
+        &["파일 전체가 아니라 바뀐 덩어리나 줄 단위로 골라 준비합니다. 한 파일에 섞인 서로 다른 작업을 나눠 커밋할 때 씁니다."],
+    ),
+    upcoming(
+        "amend",
+        "commit",
+        "마지막 커밋 고치기 (amend)",
+        &["방금 한 커밋의 메시지를 고치거나 빠뜨린 파일을 더합니다. 이미 올린 커밋을 고치면 강제 올리기가 필요합니다."],
+    ),
+    // ------------------------------------------------------------ 받기와 올리기
+    Entry {
+        paras: &[
+            "최신화는 원격 저장소의 새 커밋과 브랜치 정보만 가져옵니다. 내 파일과 브랜치는 바뀌지 않으므로 언제 눌러도 안전합니다.",
+            "최신화한 뒤 받기 옆 숫자를 보면 받을 커밋이 몇 개인지 알 수 있습니다.",
+        ],
+        shortcuts: &["gitnamoo::Fetch"],
+        ..entry("fetch", "sync", "최신화")
+    },
+    Entry {
+        paras: &["받기는 원격의 새 커밋을 가져와 지금 브랜치에 합칩니다."],
+        steps: &[
+            "커밋하지 않은 변경이 있으면 먼저 커밋하거나 임시저장합니다.",
+            "도구 막대의 받기를 누릅니다.",
+            "내 커밋과 원격 커밋이 갈라져 있으면 리베이스로 받을지 병합으로 받을지 고르는 안내가 나옵니다.",
+        ],
+        shortcuts: &["gitnamoo::Pull"],
+        ..entry("pull", "sync", "받기")
+    },
+    Entry {
+        paras: &["올리기는 내 커밋을 원격 저장소에 올립니다. 원격에 아직 없는 새 브랜치라면 안내 창에서 \"원격 브랜치 만들고 올리기\"를 누릅니다."],
+        steps: &[
+            "작업사항에서 커밋을 마칩니다.",
+            "도구 막대의 올리기를 누릅니다.",
+            "거절되면 먼저 받기를 한 뒤 다시 올립니다.",
+        ],
+        shortcuts: &["gitnamoo::Push"],
+        ..entry("push", "sync", "올리기")
+    },
+    upcoming(
+        "force-push",
+        "sync",
+        "강제 올리기",
+        &["리베이스나 amend로 기록을 고친 뒤 원격 기록을 내 기록으로 덮어씁니다. 다른 사람의 커밋을 지우지 않도록 안전한 방식(--force-with-lease)을 씁니다."],
+    ),
+    upcoming(
+        "choose-remote",
+        "sync",
+        "원격 고르기",
+        &["원격이 여러 개일 때 받기·올리기를 할 원격을 고릅니다."],
+    ),
+    upcoming(
+        "auth",
+        "sync",
+        "로그인 정보 설정",
+        &["HTTPS 토큰이나 SSH 키처럼 원격 저장소에 들어가는 데 필요한 정보를 앱에서 설정합니다."],
+    ),
+    upcoming(
+        "progress",
+        "sync",
+        "진행률 보기",
+        &["큰 저장소를 받거나 올릴 때 얼마나 진행되었는지 보여 줍니다."],
+    ),
+    // ------------------------------------------------------------ 브랜치와 병합
+    Entry {
+        paras: &[
+            "사이드바의 브랜치를 한 번 누르면 그 브랜치의 커밋으로 이동하고, 두 번 누르면 그 브랜치로 체크아웃합니다.",
+            "원격 브랜치를 체크아웃하면 같은 이름의 로컬 브랜치를 만들어 옮겨 갑니다.",
+        ],
+        screen: Some(Screen::Commits),
+        ..entry("checkout", "branch", "브랜치 이동과 체크아웃")
+    },
+    Entry {
+        paras: &["브랜치나 커밋을 오른쪽 클릭하고 \"새 브랜치…\"를 고릅니다. 이름을 적으면 그 지점에서 브랜치를 만들고 옮겨 갑니다."],
+        steps: &[
+            "사이드바의 브랜치나 그래프의 커밋을 오른쪽 클릭합니다.",
+            "\"새 브랜치…\"를 고릅니다.",
+            "브랜치 이름을 적고 Enter를 누릅니다.",
+        ],
+        screen: Some(Screen::Commits),
+        ..entry("new-branch", "branch", "새 브랜치 만들기")
+    },
+    Entry {
+        paras: &[
+            "병합은 다른 브랜치를 지금 브랜치에 합칩니다. 리베이스는 내 커밋을 다른 브랜치 위로 옮겨 다시 쌓습니다.",
+            "브랜치를 오른쪽 클릭하면 \"…에 병합\"과 \"…위로 리베이스\"가 나옵니다. 충돌이 나면 작업사항에서 해결합니다.",
+        ],
+        screen: Some(Screen::Commits),
+        ..entry("merge-rebase", "branch", "병합과 리베이스")
+    },
+    Entry {
+        paras: &["브랜치를 오른쪽 클릭해 이름을 바꾸거나 지웁니다. 아직 병합하지 않은 브랜치를 지우면 그 커밋을 잃을 수 있어 한 번 더 묻습니다."],
+        ..entry("rename-delete", "branch", "브랜치 이름 바꾸기와 삭제")
+    },
+    upcoming(
+        "worktree",
+        "branch",
+        "작업 트리 (worktree)",
+        &["브랜치 하나를 다른 폴더에 따로 꺼내 동시에 작업합니다. 하던 작업을 치우지 않고 다른 브랜치를 확인할 때 씁니다."],
+    ),
+    // ------------------------------------------------------------ 충돌이 났을 때
+    Entry {
+        paras: &[
+            "같은 부분이 양쪽에서 바뀌면 Git이 자동으로 합치지 못하고 멈춥니다. 지금까지의 작업은 그대로 남아 있으니 차분히 정리하면 됩니다.",
+        ],
+        steps: &[
+            "작업사항에서 충돌 표시(U)가 있는 파일을 엽니다.",
+            "<<<<<<< 와 ======= 사이는 내 쪽, ======= 와 >>>>>>> 사이는 상대 쪽입니다. 남길 내용만 두고 표시 줄은 지웁니다.",
+            "정리한 파일을 준비합니다.",
+            "터미널에서 git merge --continue 또는 git rebase --continue로 이어 갑니다.",
+            "처음 상태로 돌아가려면 안내 창의 \"병합 취소\"나 \"리베이스 취소\"를 누릅니다.",
+        ],
+        screen: Some(Screen::Changes),
+        ..entry("conflict-basics", "conflict", "충돌 해결하기")
+    },
+    upcoming(
+        "conflict-resolve",
+        "conflict",
+        "충돌 해결 화면",
+        &["충돌한 파일을 내 쪽·상대 쪽·결과로 나란히 보고, 버튼으로 남길 쪽을 고른 뒤 이어서 진행합니다."],
+    ),
+    // ------------------------------------------------------------------ 임시저장
+    Entry {
+        paras: &[
+            "임시저장은 커밋하지 않은 변경을 잠시 치워 두고 작업 폴더를 깨끗하게 만듭니다. 다른 브랜치로 옮기거나 받기를 하기 전에 씁니다.",
+        ],
+        steps: &[
+            "도구 막대의 임시저장을 누릅니다.",
+            "사이드바 아래 임시저장 목록에서 항목을 눌러 내용을 확인합니다.",
+            "\"적용\"은 변경을 되살리고 목록에 남겨 둡니다. \"꺼내기\"는 되살린 뒤 목록에서 지웁니다.",
+        ],
+        shortcuts: &["gitnamoo::Stash"],
+        ..entry("stash-basics", "stash", "임시저장하고 되살리기")
+    },
+    // ------------------------------------------------------------ 되돌리기·리셋
+    Entry {
+        paras: &[
+            "되돌리기(revert)는 커밋을 취소하는 새 커밋을 만듭니다. 기록을 지우지 않으므로 이미 올린 커밋에도 안전합니다.",
+        ],
+        steps: &["그래프에서 커밋을 오른쪽 클릭합니다.", "\"되돌리기 (revert)…\"를 고르고 확인합니다."],
+        screen: Some(Screen::Commits),
+        ..entry("revert", "undo", "커밋 되돌리기")
+    },
+    Entry {
+        paras: &[
+            "리셋은 지금 브랜치를 다른 커밋으로 옮깁니다. \"변경 유지\"는 그 뒤의 변경을 작업사항에 남기고, \"모두 버림\"은 변경까지 지웁니다.",
+            "\"모두 버림\"은 되살리기 어렵습니다. 이미 올린 커밋을 리셋하면 다른 사람과 기록이 어긋나므로 되돌리기를 권합니다.",
+        ],
+        steps: &["그래프에서 돌아갈 커밋을 오른쪽 클릭합니다.", "\"여기로 리셋 (변경 유지)…\" 또는 \"(모두 버림)…\"을 고르고 확인합니다."],
+        screen: Some(Screen::Commits),
+        ..entry("reset", "undo", "리셋")
+    },
+    Entry {
+        paras: &["다른 브랜치의 커밋을 지금 브랜치로 가져옵니다. 커밋을 오른쪽 클릭하고 \"체리픽\"을 고릅니다. 여러 커밋을 골라 한꺼번에 가져올 수도 있습니다."],
+        screen: Some(Screen::Commits),
+        ..entry("cherry-pick", "undo", "체리픽")
+    },
+    upcoming(
+        "undo-action",
+        "undo",
+        "방금 한 작업 되돌리기",
+        &["커밋·리셋·병합처럼 방금 한 작업을 그 전 상태로 되돌립니다."],
+    ),
+    upcoming(
+        "commit-cleanup",
+        "undo",
+        "커밋 정리",
+        &["여러 커밋을 하나로 합치거나 순서와 메시지를 고쳐 기록을 깔끔하게 정리합니다(interactive rebase)."],
+    ),
+    // ------------------------------------------------------------ 기록 살펴보기
+    upcoming(
+        "commit-search",
+        "history",
+        "커밋 검색",
+        &["메시지, 작성자, 커밋 ID로 커밋을 찾아 그래프에서 바로 보여 줍니다."],
+    ),
+    upcoming(
+        "file-history",
+        "history",
+        "파일 이력",
+        &["파일 하나가 어떤 커밋들에서 어떻게 바뀌어 왔는지 차례로 봅니다."],
+    ),
+    upcoming(
+        "tags",
+        "history",
+        "태그 만들기",
+        &["릴리스 같은 중요한 커밋에 이름표(태그)를 붙이고 원격에 올립니다."],
+    ),
+    // ------------------------------------------------------------------ AI 도우미
+    upcoming(
+        "ai-commit-message",
+        "ai",
+        "AI로 커밋 메시지 쓰기",
+        &["준비된 변경을 읽고 커밋 메시지 초안을 만들어 메시지 칸에 채웁니다. Claude·Codex·Gemini 같은 AI 도구를 고를 수 있습니다."],
+    ),
+    upcoming(
+        "ai-summary",
+        "ai",
+        "변경 내용 요약",
+        &["커밋이나 작업사항에서 무엇이 바뀌었는지 AI가 짧게 정리해 줍니다."],
+    ),
+    // ------------------------------------------------------------------ 저장소 관리
+    upcoming(
+        "bulk-add-repos",
+        "repos",
+        "저장소 일괄 등록",
+        &["폴더 안의 저장소를 한꺼번에 찾아 목록에 등록합니다."],
+    ),
+    upcoming(
+        "auto-refresh",
+        "repos",
+        "자동 새로고침",
+        &["파일이 바뀌면 작업사항과 그래프를 저절로 새로 고칩니다."],
+    ),
+    // ------------------------------------------------------------------ 단축키
+    Entry {
+        paras: &["macOS는 ⌘, Windows는 Ctrl을 씁니다. 아래 표는 지금 앱에 등록된 단축키에서 바로 만듭니다."],
+        extra: Extra::Shortcuts,
+        ..entry("shortcuts", "keys", "단축키 모음")
+    },
+    // ------------------------------------------------------------------ 용어 사전
+    Entry {
+        paras: &["Git 명령을 몰라도 쓸 수 있도록 화면에는 하는 일을 그대로 나타내는 우리말을 씁니다. 메뉴에는 익숙한 영어 이름을 괄호로 함께 적었습니다."],
+        extra: Extra::Glossary,
+        ..entry("glossary", "glossary", "Git 용어와 gitnamoo의 말")
+    },
+    // ------------------------------------------------------------------ 문제 해결
+    Entry {
+        extra: Extra::Guide { op: "받기", log: "fatal: Authentication failed for 'https://github.com/x/y.git'" },
+        screen: Some(Screen::Terminal),
+        ..entry("trouble-login", "trouble", "로그인에 실패할 때")
+    },
+    Entry {
+        extra: Extra::Guide { op: "최신화", log: "fatal: unable to access: Could not resolve host: github.com" },
+        ..entry("trouble-network", "trouble", "원격 저장소에 연결되지 않을 때")
+    },
+    Entry {
+        extra: Extra::Guide { op: "받기", log: "fatal: Unable to create '/x/.git/index.lock': File exists." },
+        ..entry("trouble-lock", "trouble", "잠금 파일(index.lock)이 남았을 때")
+    },
+    Entry {
+        extra: Extra::Guide { op: "올리기", log: " ! [rejected]        main -> main (fetch first)\nerror: failed to push some refs" },
+        ..entry("trouble-push-rejected", "trouble", "올리기가 거절될 때")
+    },
+    Entry {
+        extra: Extra::Guide { op: "올리기", log: "fatal: The current branch feat has no upstream branch." },
+        ..entry("trouble-upstream", "trouble", "원격에 브랜치가 없을 때")
+    },
+    Entry {
+        extra: Extra::Guide { op: "받기", log: "fatal: Not possible to fast-forward, aborting." },
+        ..entry("trouble-diverged", "trouble", "내 커밋과 원격 커밋이 갈라졌을 때")
+    },
+    Entry {
+        extra: Extra::Guide {
+            op: "받기",
+            log: "error: Your local changes to the following files would be overwritten by merge:",
+        },
+        screen: Some(Screen::Changes),
+        ..entry("trouble-overwrite", "trouble", "작업 중인 변경과 겹칠 때")
+    },
+    Entry {
+        extra: Extra::Guide { op: "올리기", log: "fatal: You are not currently on a branch." },
+        ..entry("trouble-detached", "trouble", "브랜치가 아닌 커밋에 있을 때")
+    },
+    Entry {
+        extra: Extra::Guide { op: "커밋", log: "husky - pre-commit hook exited with code 1" },
+        screen: Some(Screen::Terminal),
+        ..entry("trouble-hook", "trouble", "훅(hook)이 작업을 막을 때")
+    },
+    Entry {
+        extra: Extra::Guide { op: "작업", log: "something unexpected" },
+        screen: Some(Screen::Terminal),
+        ..entry("trouble-general", "trouble", "그 밖의 오류")
+    },
+];
+
+/// Shortcut table rows: (what it does, action name). The keys come from the
+/// registered bindings at run time, so this list never shows a wrong key.
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("작업사항 보기", "gitnamoo::ShowChanges"),
+    ("커밋들 보기", "gitnamoo::ShowCommits"),
+    ("커밋 위·아래로 이동", "gitnamoo::SelectPrev"),
+    ("", "gitnamoo::SelectNext"),
+    ("새로고침", "gitnamoo::Refresh"),
+    ("최신화", "gitnamoo::Fetch"),
+    ("받기", "gitnamoo::Pull"),
+    ("올리기", "gitnamoo::Push"),
+    ("임시저장", "gitnamoo::Stash"),
+    ("새 탭", "gitnamoo::NewTab"),
+    ("탭 닫기", "gitnamoo::CloseTab"),
+    ("다음 탭", "gitnamoo::NextTab"),
+    ("이전 탭", "gitnamoo::PrevTab"),
+    ("폴더 열기", "gitnamoo::OpenRepo"),
+    ("사이드바 보기/숨기기", "gitnamoo::ToggleSidebar"),
+    ("터미널 보기/숨기기", "gitnamoo::ToggleTerminal"),
+    ("선택한 글 복사", "gitnamoo::CopyText"),
+    ("파일 모두 고르기 (작업사항)", "gitnamoo::SelectAllFiles"),
+    ("설정", "gitnamoo::OpenSettings"),
+    ("도움말", "gitnamoo::ShowHelp"),
+    ("종료", "gitnamoo::Quit"),
+];
+
+/// Group consecutive rows whose label is empty with the row before them
+/// ("커밋 위·아래로 이동" → ↑ and ↓): (label, action names).
+pub fn shortcut_rows() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut rows: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    for &(label, action) in SHORTCUTS {
+        match rows.last_mut() {
+            Some(last) if label.is_empty() => last.1.push(action),
+            _ => rows.push((label, vec![action])),
+        }
+    }
+    rows
+}
+
+/// Display text for a keystroke: `⌘⇧F` on macOS, `Ctrl+Shift+F` elsewhere.
+pub fn key_label(k: &gpui::Keystroke, mac: bool) -> String {
+    let m = &k.modifiers;
+    let key = match k.key.as_str() {
+        "escape" => "Esc".to_string(),
+        "enter" => if mac { "↩".into() } else { "Enter".into() },
+        "up" => "↑".into(),
+        "down" => "↓".into(),
+        "left" => "←".into(),
+        "right" => "→".into(),
+        "tab" => "Tab".into(),
+        "space" => "Space".into(),
+        "backspace" => "Backspace".into(),
+        "delete" => "Delete".into(),
+        k if k.len() > 1 && k.starts_with('f') && k[1..].chars().all(|c| c.is_ascii_digit()) => k.to_uppercase(),
+        k => k.to_uppercase(),
+    };
+    if mac {
+        let mut s = String::new();
+        if m.control {
+            s.push('⌃');
+        }
+        if m.alt {
+            s.push('⌥');
+        }
+        if m.shift {
+            s.push('⇧');
+        }
+        if m.platform {
+            s.push('⌘');
+        }
+        s + &key
+    } else {
+        let mut parts: Vec<&str> = Vec::new();
+        if m.control {
+            parts.push("Ctrl");
+        }
+        if m.alt {
+            parts.push("Alt");
+        }
+        if m.shift {
+            parts.push("Shift");
+        }
+        if m.platform {
+            parts.push("Win");
+        }
+        parts.push(&key);
+        parts.join("+")
+    }
+}
+
+/// The Git term table in README.md: (Git, gitnamoo, 하는 일), `**` removed.
+pub fn glossary() -> Vec<[String; 3]> {
+    parse_glossary(include_str!("../../../README.md"))
+}
+
+fn parse_glossary(readme: &str) -> Vec<[String; 3]> {
+    let mut lines = readme.lines().skip_while(|l| !l.starts_with("| Git | gitnamoo |")).skip(2);
+    let mut out = Vec::new();
+    for l in lines.by_ref() {
+        let l = l.trim();
+        if !l.starts_with('|') {
+            break;
+        }
+        let cells: Vec<String> = l.trim_matches('|').split('|').map(|c| c.trim().replace("**", "")).collect();
+        if let [a, b, c] = cells.as_slice() {
+            out.push([a.clone(), b.clone(), c.clone()]);
+        }
+    }
+    out
+}
+
+pub fn section(id: &str) -> Option<&'static Section> {
+    SECTIONS.iter().find(|s| s.id == id)
+}
+
+/// An entry that is shown (available) by id.
+pub fn find(id: &str) -> Option<&'static Entry> {
+    ENTRIES.iter().find(|e| e.id == id && e.available)
+}
+
+/// The explanation a troubleshooting entry reuses from `guide.rs`.
+pub fn entry_guide(e: &Entry) -> Option<Guide> {
+    match e.extra {
+        Extra::Guide { op, log } => Some(guide::explain(op, log)),
+        _ => None,
+    }
+}
+
+/// Paragraphs and steps as shown, including text taken from the guide.
+pub fn body(e: &Entry) -> (Vec<String>, Vec<String>) {
+    let mut paras: Vec<String> = e.paras.iter().map(|s| s.to_string()).collect();
+    let mut steps: Vec<String> = e.steps.iter().map(|s| s.to_string()).collect();
+    if let Some(g) = entry_guide(e) {
+        paras.insert(0, format!("화면에 \"{}\" 안내가 나온 경우입니다.", g.title));
+        paras.push(g.cause);
+        steps.extend(g.steps);
+        if !g.fixes.is_empty() {
+            let labels: Vec<&str> = g.fixes.iter().map(|f| f.label()).collect();
+            paras.push(format!("안내 창의 버튼({})으로 바로 해결할 수도 있습니다.", labels.join(", ")));
+        }
+    }
+    (paras, steps)
+}
+
+/// Table of contents: sections in order with their shown entries.
+/// Sections without a shown entry are left out.
+pub fn toc() -> Vec<(&'static Section, Vec<&'static Entry>)> {
+    SECTIONS
+        .iter()
+        .map(|s| (s, ENTRIES.iter().filter(|e| e.available && e.section == s.id).collect::<Vec<_>>()))
+        .filter(|(_, v)| !v.is_empty())
+        .collect()
+}
+
+/// The entry shown when the manual opens without a topic.
+pub fn first() -> &'static Entry {
+    toc()[0].1[0]
+}
+
+/// All searchable text of an entry, lowercased.
+fn haystack(e: &Entry) -> String {
+    let (paras, steps) = body(e);
+    let mut s = format!("{}\n{}\n{}", e.title, paras.join("\n"), steps.join("\n"));
+    if let Some(sec) = section(e.section) {
+        s.push('\n');
+        s.push_str(sec.title);
+    }
+    match e.extra {
+        Extra::Glossary => {
+            for row in glossary() {
+                s.push('\n');
+                s.push_str(&row.join(" "));
+            }
+        }
+        Extra::Shortcuts => {
+            for (label, _) in SHORTCUTS {
+                s.push('\n');
+                s.push_str(label);
+            }
+        }
+        _ => {}
+    }
+    s.to_lowercase()
+}
+
+/// Shown entries matching every word of `query`; title matches first.
+pub fn search(query: &str) -> Vec<&'static Entry> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(bool, usize, &'static Entry)> = ENTRIES
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.available)
+        .filter_map(|(i, e)| {
+            let hay = haystack(e);
+            words.iter().all(|w| hay.contains(w.as_str())).then(|| {
+                let title = e.title.to_lowercase();
+                (!words.iter().all(|w| title.contains(w.as_str())), i, e)
+            })
+        })
+        .collect();
+    hits.sort_by_key(|(not_title, i, _)| (*not_title, *i));
+    hits.into_iter().map(|(_, _, e)| e).collect()
+}
+
+/// The manual entry that explains an error panel's guide ("자세히 보기").
+pub fn topic_for_guide(g: &Guide) -> &'static str {
+    let t = g.title.as_str();
+    let id = if t.contains("Git 작업이 끝나지") {
+        "trouble-lock"
+    } else if t.contains("로그인") {
+        "trouble-login"
+    } else if t.contains("연결하지 못했") {
+        "trouble-network"
+    } else if t.contains("변경 사항과 겹쳐") {
+        "trouble-overwrite"
+    } else if t.contains("갈라져") {
+        "trouble-diverged"
+    } else if t.contains("원격에 아직 이 브랜치가 없") || t.contains("연결된 원격 브랜치가 없") {
+        "trouble-upstream"
+    } else if t.contains("받지 않은 커밋") {
+        "trouble-push-rejected"
+    } else if t.contains("브랜치가 아닌 커밋") {
+        "trouble-detached"
+    } else if t.contains("충돌") {
+        "conflict-basics"
+    } else if t.contains("병합되지 않은 브랜치") {
+        "rename-delete"
+    } else if t.contains("훅") {
+        "trouble-hook"
+    } else if t.contains("임시저장할 내용") {
+        "stash-basics"
+    } else if t.contains("커밋할 내용") {
+        "stage-commit"
+    } else {
+        "trouble-general"
+    };
+    if find(id).is_some() { id } else { "trouble-general" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn ids_unique_and_sections_known() {
+        let mut ids = HashSet::new();
+        for e in ENTRIES {
+            assert!(ids.insert(e.id), "duplicate id {}", e.id);
+            assert!(section(e.section).is_some(), "unknown section {} in {}", e.section, e.id);
+            assert!(!e.title.is_empty());
+        }
+        let mut secs = HashSet::new();
+        for s in SECTIONS {
+            assert!(secs.insert(s.id), "duplicate section {}", s.id);
+        }
+    }
+
+    #[test]
+    fn available_entries_have_body() {
+        for e in ENTRIES.iter().filter(|e| e.available) {
+            let (paras, steps) = body(e);
+            assert!(!paras.is_empty() || !steps.is_empty() || e.extra != Extra::None, "{} is empty", e.id);
+        }
+        // Upcoming features still carry a name and a sentence for whoever enables them.
+        for e in ENTRIES.iter().filter(|e| !e.available) {
+            assert!(!e.paras.is_empty(), "{} needs a description", e.id);
+        }
+    }
+
+    #[test]
+    fn toc_hides_unavailable_and_empty_sections() {
+        let toc = toc();
+        let required = [
+            "처음 시작하기",
+            "화면 둘러보기",
+            "준비와 커밋",
+            "받기와 올리기",
+            "브랜치와 병합",
+            "충돌이 났을 때",
+            "임시저장",
+            "되돌리기·리셋",
+            "단축키",
+            "Git 용어 사전",
+            "문제 해결",
+        ];
+        let titles: Vec<&str> = toc.iter().map(|(s, _)| s.title).collect();
+        assert_eq!(titles, required);
+        for (_, entries) in &toc {
+            assert!(entries.iter().all(|e| e.available));
+        }
+        assert!(find("ai-commit-message").is_none(), "upcoming entries stay hidden");
+        assert_eq!(first().id, "open-repo");
+    }
+
+    #[test]
+    fn search_finds_title_body_and_extras() {
+        // Title match first.
+        assert_eq!(search("임시저장")[0].id, "stash-basics");
+        // Body text.
+        assert!(search("먹색 줄기").iter().any(|e| e.id == "graph"));
+        // Several words must all match.
+        assert!(search("리셋 모두 버림").iter().any(|e| e.id == "reset"));
+        // Glossary rows from README.
+        assert!(search("cherry-pick").iter().any(|e| e.id == "glossary"));
+        // Text that comes from guide.rs.
+        assert!(search("ssh -t").iter().any(|e| e.id == "trouble-login"));
+        // Case-insensitive.
+        assert!(search("INDEX.LOCK").iter().any(|e| e.id == "trouble-lock"));
+        assert!(search("   ").is_empty());
+        assert!(search("없는말쀍").is_empty());
+        // Hidden entries are never found.
+        assert!(search("커밋 메시지 초안").iter().all(|e| e.available));
+    }
+
+    #[test]
+    fn glossary_comes_from_readme() {
+        let g = glossary();
+        assert!(g.len() >= 10);
+        assert_eq!(g[0][0], "stage / unstage");
+        assert_eq!(g[0][1], "준비 / 취소");
+        assert!(g.iter().any(|r| r[0] == "push" && r[1] == "올리기"));
+        assert!(parse_glossary("no table").is_empty());
+    }
+
+    #[test]
+    fn guide_entries_reuse_guide_text() {
+        let login = find("trouble-login").unwrap();
+        let g = entry_guide(login).unwrap();
+        let (paras, steps) = body(login);
+        assert!(paras.contains(&g.cause));
+        assert_eq!(steps, g.steps);
+        // Every troubleshooting sample is recognised by guide.rs and maps back to its entry.
+        for e in ENTRIES.iter().filter(|e| e.available) {
+            if let Some(g) = entry_guide(e) {
+                assert_eq!(topic_for_guide(&g), e.id, "{}: {}", e.id, g.title);
+            }
+        }
+    }
+
+    #[test]
+    fn errors_map_to_a_shown_entry() {
+        let samples = [
+            ("받기", "error: could not apply 1a2b3c\nCONFLICT (content): Merge conflict in a.rs", "conflict-basics"),
+            ("삭제", "error: The branch 'x' is not fully merged.", "rename-delete"),
+            ("임시저장", "No local changes to save", "stash-basics"),
+            ("커밋", "nothing to commit, working tree clean", "stage-commit"),
+            ("받기", "There is no tracking information for the current branch.", "trouble-upstream"),
+        ];
+        for (op, log, id) in samples {
+            assert_eq!(topic_for_guide(&guide::explain(op, log)), id, "{log}");
+        }
+        assert!(find(topic_for_guide(&guide::explain("x", "zzz"))).is_some());
+    }
+
+    #[test]
+    fn shortcut_rows_group_and_name_actions() {
+        let rows = shortcut_rows();
+        let nav = rows.iter().find(|(l, _)| *l == "커밋 위·아래로 이동").unwrap();
+        assert_eq!(nav.1, vec!["gitnamoo::SelectPrev", "gitnamoo::SelectNext"]);
+        assert!(rows.iter().all(|(l, _)| !l.is_empty()));
+    }
+
+    /// Every action named in the manual exists, so its keys can be looked up.
+    #[test]
+    fn named_actions_are_registered() {
+        let names: HashSet<&str> = gpui::generate_list_of_all_registered_actions().map(|a| a.name).collect();
+        let used = SHORTCUTS.iter().map(|(_, a)| *a).chain(ENTRIES.iter().filter(|e| e.available).flat_map(|e| e.shortcuts.iter().copied()));
+        for a in used {
+            assert!(names.contains(a), "unknown action {a}");
+        }
+    }
+
+    #[test]
+    fn key_labels() {
+        let k = |s: &'static str| gpui::Keystroke::parse(s).unwrap();
+        assert_eq!(key_label(&k("cmd-shift-f"), true), "⇧⌘F");
+        assert_eq!(key_label(&k("ctrl-shift-f"), false), "Ctrl+Shift+F");
+        assert_eq!(key_label(&k("ctrl-`"), true), "⌃`");
+        assert_eq!(key_label(&k("f1"), false), "F1");
+        assert_eq!(key_label(&k("up"), true), "↑");
+        assert_eq!(key_label(&k("escape"), false), "Esc");
+        assert_eq!(key_label(&k("ctrl-tab"), false), "Ctrl+Tab");
+    }
+}
