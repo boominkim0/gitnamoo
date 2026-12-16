@@ -11,6 +11,7 @@ macro_rules! sec {
     };
 }
 
+mod agents_settings;
 mod avatars;
 mod changes;
 mod code_view;

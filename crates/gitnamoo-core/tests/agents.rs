@@ -129,7 +129,7 @@ fn find_repos_kinds_depth_and_skips() {
     init_repo(&root.join("a/nested"));
 
     let p = Progress::default();
-    let found = scan::find_repos(&[root.clone()], 4, &p);
+    let found = scan::find_repos(std::slice::from_ref(&root), 4, &p);
     let rel: Vec<(String, RepoKind)> = found
         .iter()
         .map(|f| (f.path.strip_prefix(&root).unwrap().display().to_string(), f.kind))
@@ -147,13 +147,13 @@ fn find_repos_kinds_depth_and_skips() {
     assert!(p.folders.load(std::sync::atomic::Ordering::Relaxed) > 4);
 
     // Deeper search reaches deep/1/2/3/c (5 levels below the root).
-    let deep = scan::find_repos(&[root.clone()], 5, &Progress::default());
+    let deep = scan::find_repos(std::slice::from_ref(&root), 5, &Progress::default());
     assert!(deep.iter().any(|f| f.path.ends_with("deep/1/2/3/c")));
 
     // Cancelled before starting: nothing.
     let cancelled = Progress::default();
     cancelled.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-    assert!(scan::find_repos(&[root.clone()], 4, &cancelled).is_empty());
+    assert!(scan::find_repos(std::slice::from_ref(&root), 4, &cancelled).is_empty());
 
     // Suggestions only list folders that exist.
     std::fs::create_dir_all(root.join("home/development")).unwrap();

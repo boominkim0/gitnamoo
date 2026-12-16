@@ -11,7 +11,7 @@ use gpui::{
 use crate::picker::{Picked, Picker};
 use crate::code_view::{CodeMode, CodeSpec, CodeView, OpenInTab};
 use gpui::Focusable;
-use crate::view::RepoView;
+use crate::view::{OpenRepoTab, RepoView};
 use crate::{CloseSettings, CloseTab, NewTab, NextTab, OpenRepo, OpenSettings, PrevTab, icons, recent, theme};
 
 pub const TAB_BAR_H: f32 = 38.0;
@@ -21,7 +21,7 @@ const TRAFFIC_LIGHTS_W: f32 = if cfg!(target_os = "macos") { 78.0 } else { 8.0 }
 #[allow(dead_code)] // Subscriptions are held only to keep them alive.
 enum Tab {
     Picker(Entity<Picker>, Subscription),
-    Repo(Entity<RepoView>, (Subscription, Subscription)),
+    Repo(Entity<RepoView>, (Subscription, Subscription, Subscription)),
     /// A single file opened from the commit inspector.
     Code(Entity<CodeView>),
 }
@@ -112,7 +112,32 @@ impl Workspace {
             this.tabs.insert(at, Tab::Code(code));
             this.activate(at, window, cx);
         });
-        Tab::Repo(view, (sub, open))
+        // A worktree clicked in the sidebar: its own tab next to this one.
+        let open_repo = cx.subscribe_in(&view, window, |this, view, ev: &OpenRepoTab, window, cx| {
+            let at = this.tabs.iter().position(|t| matches!(t, Tab::Repo(v, _) if v == view)).map_or(this.tabs.len(), |i| i + 1);
+            this.open_repo_tab(ev.0.clone(), at, window, cx);
+        });
+        Tab::Repo(view, (sub, open, open_repo))
+    }
+
+    /// Switch to the tab of `path` if one is open, otherwise open it at `at`.
+    fn open_repo_tab(&mut self, path: PathBuf, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let want = canon(&path);
+        let existing = self.tabs.iter().position(|t| match t {
+            Tab::Repo(v, _) => v.read(cx).path().is_some_and(|p| canon(p) == want),
+            _ => false,
+        });
+        let ix = match existing {
+            Some(ix) => ix,
+            None => {
+                let tab = self.make_repo(path, window, cx);
+                let at = at.min(self.tabs.len());
+                self.tabs.insert(at, tab);
+                at
+            }
+        };
+        self.activate(ix, window, cx);
     }
 
     fn push_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -141,6 +166,12 @@ impl Workspace {
                 let focus = v.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
             }
+        }
+        // Background tabs check for outside changes less often and mark them with a dot.
+        let repos: Vec<(usize, Entity<RepoView>)> =
+            self.tabs.iter().enumerate().filter_map(|(i, t)| if let Tab::Repo(v, _) = t { Some((i, v.clone())) } else { None }).collect();
+        for (i, v) in repos {
+            v.update(cx, |v, cx| v.set_tab_active(i == ix, cx));
         }
         let title = format!("{} — gitnamoo", self.title(ix, cx));
         window.set_window_title(&title);
@@ -227,6 +258,10 @@ impl Workspace {
     fn render_tab(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let active = ix == self.active;
         let busy = matches!(&self.tabs[ix], Tab::Repo(v, _) if v.read(cx).is_busy());
+        let (outside, changes) = match &self.tabs[ix] {
+            Tab::Repo(v, _) => v.read(cx).tab_badge(),
+            _ => (false, 0),
+        };
         let title = self.title(ix, cx);
         let drag_title: SharedString = title.clone().into();
         let group = SharedString::from(format!("tab-{ix}"));
@@ -249,7 +284,28 @@ impl Workspace {
                 d.bg(theme::bg()).border_1().border_color(theme::border()).font_weight(FontWeight::MEDIUM)
             })
             .when(!active, |d| d.text_color(theme::text_muted()).hover(|s| s.bg(theme::hover())))
+            .when(outside, |d| d.child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(theme::accent())))
             .child(div().flex_1().min_w_0().truncate().child(if busy { format!("{title} …") } else { title }))
+            .when(changes > 0, |d| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .h(px(16.))
+                        .min_w(px(16.))
+                        .px(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text_soft())
+                        .bg(theme::toolbar_bg())
+                        .border_1()
+                        .border_color(theme::border())
+                        .child(changes.to_string()),
+                )
+            })
             .child(
                 div()
                     .id(("close", ix))
@@ -462,6 +518,7 @@ impl Workspace {
                     ),
             )
             .child(row("테마").child(modes))
+            .child(crate::agents_settings::settings_row())
             .child(
                 row("업데이트").child(
                     div()

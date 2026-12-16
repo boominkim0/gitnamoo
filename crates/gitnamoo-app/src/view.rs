@@ -31,6 +31,10 @@ use crate::input::{EnterPressed, TextInput};
 use crate::terminal_panel::TerminalPanel;
 use crate::{CopyText, ToggleTerminal, Fetch, Pull, Push, Refresh, SelectNext, SelectPrev, ShowChanges, ShowCommits, Stash, ToggleSidebar};
 
+#[path = "agents_view.rs"]
+mod agents_view;
+pub use agents_view::OpenRepoTab;
+
 const ROW_H: f32 = 24.0;
 pub(crate) const DIFF_ROW_H: f32 = 18.0;
 
@@ -89,6 +93,8 @@ enum MenuTarget {
     Commits(Vec<usize>),
     /// A file or folder in the code inspector, as a repository-relative path.
     Path(String),
+    /// An entry of the 작업 폴더(worktree) section.
+    Worktree(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,6 +122,10 @@ enum MenuCmd {
     CopyMessages,
     CopyPath,
     CopyFullPath,
+    OpenWorktree,
+    RevealWorktree,
+    RemoveWorktree,
+    PruneWorktrees,
 }
 
 struct ContextMenu {
@@ -204,6 +214,8 @@ pub struct RepoView {
     /// Collapsed folders in the inspector's file tree.
     code_collapsed: HashSet<String>,
     changes_view: Entity<ChangesView>,
+    /// Auto refresh, worktrees, branch folders (agents_view.rs).
+    agents: agents_view::AgentState,
     _subscriptions: Vec<Subscription>,
 
     selected: Option<usize>,
@@ -320,6 +332,7 @@ impl RepoView {
             stashes: Arc::from([]),
             mode: Mode::Commits,
             changes_view,
+            agents: agents_view::AgentState::new(window, cx),
             _subscriptions: subscriptions,
             selected: None,
             detail: None,
@@ -348,19 +361,7 @@ impl RepoView {
         self.error = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    let repo = Repo::open(&path)?;
-                    let refs = repo.refs()?;
-                    let stashes = cli::stashes(repo.workdir()).unwrap_or_default();
-                    let stash_refs: Vec<(ObjectId, String)> = stashes.iter().map(|s| (s.id, s.name.clone())).collect();
-                    let history = repo.load_history(&refs, &stash_refs)?;
-                    let changes = cli::status_count(repo.workdir()).unwrap_or(0);
-                    let ahead_behind = cli::ahead_behind(repo.workdir());
-                    anyhow::Ok(Loaded { repo, refs, history, changes, ahead_behind, stashes })
-                })
-                .await;
+            let res = cx.background_executor().spawn(async move { agents_view::load_repo(path) }).await;
             this.update(cx, |this, cx| this.on_loaded(res, if same_repo { keep } else { None }, cx))
                 .ok();
         })
@@ -399,13 +400,18 @@ impl RepoView {
                 // a reload only scrolls if the kept commit went out of view.
                 self.selected = sel;
                 if let Some(ix) = sel {
-                    if self.mode == Mode::Commits {
-                        let id = self.history.as_ref().map(|h| h.ids[ix]).unwrap();
+                    let id = self.history.as_ref().map(|h| h.ids[ix]).unwrap();
+                    // An automatic refresh leaves the shown commit and the scroll alone.
+                    let unchanged = self.agents.quiet && self.detail.as_ref().is_some_and(|d| d.id == id);
+                    if self.mode == Mode::Commits && !unchanged {
                         self.show_commit(id, cx);
                     }
-                    let strategy = if kept.is_some() { ScrollStrategy::Nearest } else { ScrollStrategy::Center };
-                    self.commit_scroll.scroll_to_item(ix, strategy);
+                    if !self.agents.quiet {
+                        let strategy = if kept.is_some() { ScrollStrategy::Nearest } else { ScrollStrategy::Center };
+                        self.commit_scroll.scroll_to_item(ix, strategy);
+                    }
                 }
+                self.agents_loaded(cx);
             }
             Err(e) => {
                 self.error = Some(format!("{e:#}").into());
@@ -425,6 +431,9 @@ impl RepoView {
 
     /// Text for this repository's tab.
     pub fn tab_title(&self) -> String {
+        if let Some(t) = self.worktree_title() {
+            return t;
+        }
         if let Some(r) = &self.repo {
             return r.name();
         }
@@ -837,6 +846,9 @@ impl RepoView {
 
     fn checkout(&mut self, label: &RefLabel, cx: &mut Context<Self>) {
         let name = label.name.to_string();
+        if label.kind == RefKind::Local && self.guard_worktree_checkout(&name, cx) {
+            return;
+        }
         match label.kind {
             RefKind::Local => self.run_git("브랜치 전환", move |wd| cli::switch_branch(wd, &name), cx),
             RefKind::Remote => {
@@ -1270,6 +1282,7 @@ impl RepoView {
                 ("전체 경로 복사".to_string(), MenuCmd::CopyFullPath, false),
                 ("이름 복사".to_string(), MenuCmd::CopyName, false),
             ],
+            MenuTarget::Worktree(ix) => self.worktree_menu_items(*ix),
             MenuTarget::Stash(_) => vec![
                 ("보기".to_string(), MenuCmd::Show, false),
                 ("적용".to_string(), MenuCmd::StashApply, false),
@@ -1324,6 +1337,10 @@ impl RepoView {
                     _ => return,
                 };
                 self.copy(text, cx);
+                return;
+            }
+            MenuTarget::Worktree(ix) => {
+                self.run_worktree_menu(ix, cmd, window, cx);
                 return;
             }
             MenuTarget::Ref(r) => r,
@@ -1793,7 +1810,8 @@ impl RepoView {
                 self.mode == Mode::Commits,
                 cx.listener(|this, _, w, cx| this.show_commits(&ShowCommits, w, cx)),
             ))
-            .child(div().mx(px(SIDE_PAD)).mt(px(10.)).mb(px(2.)).h(px(1.)).flex_shrink_0().bg(theme::border()));
+            .child(div().mx(px(SIDE_PAD)).mt(px(10.)).mb(px(2.)).h(px(1.)).flex_shrink_0().bg(theme::border()))
+            .child(self.render_branch_filter());
 
         for (kind, key, title) in
             [(RefKind::Local, "local", "브랜치"), (RefKind::Remote, "remote", "원격"), (RefKind::Tag, "tag", "태그")]
@@ -1804,41 +1822,13 @@ impl RepoView {
             }
             let collapsed = self.collapsed.contains(key);
             list = list.child(section_header(key, title, items.len(), collapsed, cx));
-            if collapsed {
+            if collapsed && self.agents_filter_empty(cx) {
                 continue;
             }
-            for (i, r) in items.into_iter().enumerate() {
-                let is_current =
-                    kind == RefKind::Local && self.head_branch.as_deref() == Some(&*r.name);
-                let label = r.clone();
-                let target = r.target;
-                list = list.child(
-                    side_row(SharedString::from(format!("ref-{kind:?}-{i}")))
-                        .hover(|s| s.bg(theme::hover()))
-                        .when(is_current, |d| d.font_weight(FontWeight::MEDIUM).text_color(theme::text()))
-                        .child(
-                            div()
-                                .w(px(16.))
-                                .flex_shrink_0()
-                                .flex()
-                                .justify_center()
-                                .when(is_current, |d| d.child(svg().path(icons::CURRENT).size(px(12.)).text_color(theme::accent()))),
-                        )
-                        .child(div().min_w_0().truncate().child(r.name.to_string()))
-                        .on_mouse_down(MouseButton::Right, {
-                            let label = label.clone();
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(MenuTarget::Ref(label.clone()), ev, cx))
-                        })
-                        .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                            if ev.click_count() >= 2 {
-                                this.checkout(&label, cx);
-                            } else {
-                                this.jump_to(target, cx);
-                            }
-                        })),
-                );
-            }
+            list = self.render_ref_items(kind, items, list, cx);
         }
+
+        list = self.render_worktrees(list, cx);
 
         let stash_collapsed = self.collapsed.contains("stash");
         if !self.stashes.is_empty() {
