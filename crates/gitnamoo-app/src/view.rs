@@ -255,6 +255,10 @@ impl RepoView {
                     this.message = Some("커밋 완료".into());
                     this.reload(cx);
                 }
+                ChangesEvent::HistoryChanged(msg) => {
+                    this.message = Some(msg.clone());
+                    this.reload(cx);
+                }
             }),
             // Files may have changed in an editor while the window was in the background.
             cx.observe_window_activation(window, |this, window, cx| {
@@ -739,14 +743,20 @@ impl RepoView {
                 window.prompt(
                     PromptLevel::Warning,
                     &format!("{label} 중 충돌이 생겼습니다."),
-                    Some(&format!("작업사항에서 충돌을 해결한 뒤 터미널에서 계속할 수 있습니다.\n\n{err}")),
-                    &[&format!("{label} 취소"), "그대로 두기"],
+                    Some(&format!("작업사항 화면 맨 위의 충돌 목록에서 해결한 뒤 \"계속하기\"를 누르면 이어집니다.\n\n{err}")),
+                    &["작업사항에서 해결하기", &format!("{label} 취소")],
                     cx,
                 )
             });
-            if let Ok(answer) = answer
-                && answer.await == Ok(0)
-            {
+            let Ok(answer) = answer else { return };
+            let answer = answer.await;
+            if answer == Ok(0) {
+                window_handle
+                    .update(cx, |_, window, cx| {
+                        this.update(cx, |this, cx| this.show_changes(&ShowChanges, window, cx)).ok();
+                    })
+                    .ok();
+            } else if answer == Ok(1) {
                 let res = cx.background_executor().spawn(async move { cli::abort_sequencer(&workdir) }).await;
                 this.update(cx, |this, cx| {
                     match res {
