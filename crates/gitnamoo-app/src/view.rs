@@ -31,6 +31,9 @@ use crate::input::{EnterPressed, TextInput};
 use crate::terminal_panel::TerminalPanel;
 use crate::{CopyText, ToggleTerminal, Fetch, Pull, Push, Refresh, SelectNext, SelectPrev, ShowChanges, ShowCommits, Stash, ToggleSidebar};
 
+#[path = "remote_view.rs"]
+mod remote_view;
+
 const ROW_H: f32 = 24.0;
 pub(crate) const DIFF_ROW_H: f32 = 18.0;
 
@@ -89,6 +92,8 @@ enum MenuTarget {
     Commits(Vec<usize>),
     /// A file or folder in the code inspector, as a repository-relative path.
     Path(String),
+    /// A remote (by name) in the sidebar's 원격 저장소 section.
+    Remote(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,6 +121,8 @@ enum MenuCmd {
     CopyMessages,
     CopyPath,
     CopyFullPath,
+    /// Remote / GitHub commands (`remote_view.rs`).
+    Remote(remote_view::RemoteCmd),
 }
 
 struct ContextMenu {
@@ -204,6 +211,8 @@ pub struct RepoView {
     /// Collapsed folders in the inspector's file tree.
     code_collapsed: HashSet<String>,
     changes_view: Entity<ChangesView>,
+    /// Remotes, network progress and PRs (`remote_view.rs`).
+    remote: remote_view::RemoteState,
     _subscriptions: Vec<Subscription>,
 
     selected: Option<usize>,
@@ -320,6 +329,7 @@ impl RepoView {
             stashes: Arc::from([]),
             mode: Mode::Commits,
             changes_view,
+            remote: Default::default(),
             _subscriptions: subscriptions,
             selected: None,
             detail: None,
@@ -395,6 +405,7 @@ impl RepoView {
                     .and_then(|h| history.graph_rows(h as usize..h as usize + 1).first().map(|r| (r.color, r.lane)));
                 self.history = Some(history);
                 self.repo = Some(l.repo);
+                self.refresh_remotes(cx);
                 // Restore the selection without switching screens or jumping:
                 // a reload only scrolls if the kept commit went out of view.
                 self.selected = sel;
@@ -774,11 +785,11 @@ impl RepoView {
     }
 
     fn fetch(&mut self, _: &Fetch, _: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("최신화", cli::fetch_all, cx);
+        self.net_fetch(cx);
     }
 
     fn pull(&mut self, _: &Pull, _: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("받기", cli::pull, cx);
+        self.net_pull(gitnamoo_core::remote::PullMode::FastForward, cx);
     }
 
     fn stash(&mut self, _: &Stash, _: &mut Window, cx: &mut Context<Self>) {
@@ -832,7 +843,7 @@ impl RepoView {
     }
 
     fn push(&mut self, _: &Push, _: &mut Window, cx: &mut Context<Self>) {
-        self.run_git("올리기", cli::push, cx);
+        self.net_push(cx);
     }
 
     fn checkout(&mut self, label: &RefLabel, cx: &mut Context<Self>) {
@@ -896,18 +907,22 @@ impl RepoView {
         self.error = None;
         match fix {
             Fix::Retry => match op.as_str() {
-                "최신화" => self.run_git("최신화", cli::fetch_all, cx),
-                "받기" => self.run_git("받기", cli::pull, cx),
-                "올리기" => self.run_git("올리기", cli::push, cx),
+                "최신화" => self.net_fetch(cx),
+                "받기" => self.net_pull(gitnamoo_core::remote::PullMode::FastForward, cx),
+                "올리기" => self.net_push(cx),
                 "임시저장" => self.run_git("임시저장", cli::stash, cx),
                 _ => self.reload(cx),
             },
-            Fix::PullRebase => self.run_git("받기", cli::pull_rebase, cx),
-            Fix::PullMerge => self.run_git("받기", cli::pull_merge, cx),
+            Fix::PullRebase => self.net_pull(gitnamoo_core::remote::PullMode::Rebase, cx),
+            Fix::PullMerge => self.net_pull(gitnamoo_core::remote::PullMode::Merge, cx),
             Fix::StashAndPull => self.run_git("받기", cli::stash_and_pull, cx),
             Fix::StashOnly => self.run_git("임시저장", cli::stash, cx),
-            Fix::PushSetUpstream => self.run_git("올리기", cli::push_set_upstream, cx),
-            Fix::PullThenPush => self.run_git("올리기", |wd| cli::pull_rebase(wd).and_then(|_| cli::push(wd)), cx),
+            Fix::PushSetUpstream => match self.head_branch.clone() {
+                Some(branch) => self.push_branch_to_remote(branch, false, window, cx),
+                None => self.run_git("올리기", cli::push_set_upstream, cx),
+            },
+            Fix::PullThenPush => self.net_pull_then_push(cx),
+            Fix::ForcePush => self.force_push_last(window, cx),
             Fix::MergeAbort => self.run_git("병합 취소", cli::merge_abort, cx),
             Fix::RebaseAbort => self.run_git("리베이스 취소", cli::rebase_abort, cx),
             Fix::SequencerAbort => self.run_git("취소", cli::abort_sequencer, cx),
@@ -1087,6 +1102,8 @@ impl RepoView {
         let (ahead, behind) = self.ahead_behind.unwrap_or((0, 0));
         let status: AnyElement = if let Some(e) = &self.error {
             div().text_color(theme::warn_fg()).truncate().child(e.clone()).into_any_element()
+        } else if let Some(net) = self.render_net_status(cx) {
+            net
         } else if let Some(b) = &self.busy {
             div().text_color(theme::text_muted()).child(b.clone()).into_any_element()
         } else if let Some(m) = &self.message {
@@ -1219,6 +1236,7 @@ impl RepoView {
                             v.push((format!("'{cur}'을(를) '{n}' 위로 리베이스"), MenuCmd::Rebase, false));
                         }
                         v.push((format!("'{n}' 올리기"), MenuCmd::Push, false));
+                        v.extend(self.remote_branch_menu(n));
                         v.push(("이름 복사".to_string(), MenuCmd::CopyName, false));
                         if !is_current {
                             v.push((format!("'{n}' 삭제…"), MenuCmd::Delete, true));
@@ -1270,6 +1288,7 @@ impl RepoView {
                 ("전체 경로 복사".to_string(), MenuCmd::CopyFullPath, false),
                 ("이름 복사".to_string(), MenuCmd::CopyName, false),
             ],
+            MenuTarget::Remote(_) => self.remote_menu_items(),
             MenuTarget::Stash(_) => vec![
                 ("보기".to_string(), MenuCmd::Show, false),
                 ("적용".to_string(), MenuCmd::StashApply, false),
@@ -1326,6 +1345,12 @@ impl RepoView {
                 self.copy(text, cx);
                 return;
             }
+            MenuTarget::Remote(name) => {
+                if let MenuCmd::Remote(c) = cmd {
+                    self.run_remote_cmd(c, name, window, cx);
+                }
+                return;
+            }
             MenuTarget::Ref(r) => r,
         };
         let name = r.name.to_string();
@@ -1345,7 +1370,8 @@ impl RepoView {
                     this.run_git("리베이스", move |wd| cli::rebase(wd, &name), cx)
                 });
             }
-            MenuCmd::Push => self.run_git("올리기", move |wd| cli::push_branch(wd, &name), cx),
+            MenuCmd::Push => self.push_branch_to_remote(name, false, window, cx),
+            MenuCmd::Remote(c) => self.run_remote_cmd(c, name, window, cx),
             MenuCmd::CopyName => cx.write_to_clipboard(ClipboardItem::new_string(name)),
             MenuCmd::Delete if r.kind == RefKind::Local => self.delete_branch(name, window, cx),
             MenuCmd::Delete => {
@@ -1357,7 +1383,7 @@ impl RepoView {
             MenuCmd::DeleteRemote => {
                 let msg = format!("원격 브랜치 '{name}'을(를) 삭제할까요?");
                 self.confirm(msg, "원격 저장소에서 브랜치가 지워지고, 다른 사람에게도 영향을 줍니다.", "원격에서 삭제", window, cx, move |this, cx| {
-                    this.run_git("원격 브랜치 삭제", move |wd| cli::delete_remote_branch(wd, &name), cx)
+                    this.net_delete_remote_branch(name, cx)
                 });
             }
             _ => {}
@@ -1825,6 +1851,7 @@ impl RepoView {
                                 .when(is_current, |d| d.child(svg().path(icons::CURRENT).size(px(12.)).text_color(theme::accent()))),
                         )
                         .child(div().min_w_0().truncate().child(r.name.to_string()))
+                        .children((kind == RefKind::Local).then(|| self.pr_badge(&r.name)).flatten())
                         .on_mouse_down(MouseButton::Right, {
                             let label = label.clone();
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(MenuTarget::Ref(label.clone()), ev, cx))
@@ -1839,6 +1866,8 @@ impl RepoView {
                 );
             }
         }
+
+        list = self.render_remotes_section(list, cx);
 
         let stash_collapsed = self.collapsed.contains("stash");
         if !self.stashes.is_empty() {
@@ -2984,6 +3013,7 @@ impl Render for RepoView {
             )
             .children(self.render_context_menu(cx))
             .children(self.render_name_prompt(cx))
+            .children(self.render_remote_overlays(cx))
             .children(self.render_problem(cx))
     }
 }
