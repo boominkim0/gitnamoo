@@ -72,6 +72,8 @@ pub struct ChangesView {
     error: Option<SharedString>,
     title: Entity<TextInput>,
     body: Entity<TextInput>,
+    /// AI buttons under the message (write message, summarize changes).
+    ai: Entity<crate::ai_changes::AiChanges>,
     left_w: f32,
     /// Height of the unstaged list; the staged list takes the rest.
     unstaged_h: f32,
@@ -108,8 +110,10 @@ impl ChangesView {
         let subscriptions = vec![cx.subscribe_in(&title, window, move |_, _, _: &EnterPressed, window, cx| {
             body_for_enter.update(cx, |b, cx| b.focus(window, cx));
         })];
+        let ai = cx.new(|_| crate::ai_changes::AiChanges::new(title.clone(), body.clone()));
         Self {
             workdir: None,
+            ai,
             entries: Arc::from([]),
             unstaged: Arc::from([]),
             staged: Arc::from([]),
@@ -145,6 +149,7 @@ impl ChangesView {
             self.collapsed.clear();
             self.set_diff(FileDiff::default());
         }
+        self.ai.update(cx, |a, cx| a.set_workdir(workdir.clone(), cx));
         self.workdir = Some(workdir);
         self.refresh(cx);
     }
@@ -765,6 +770,7 @@ impl Render for ChangesView {
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(self.title.clone()).child(self.body.clone()))
                     .child(commit_button),
             )
+            .child(self.ai.clone())
             .when_some(self.error.clone(), |d, e| d.child(div().truncate().text_xs().text_color(theme::danger()).child(e)));
 
         let left = div()

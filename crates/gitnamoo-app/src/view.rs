@@ -190,6 +190,10 @@ pub struct RepoView {
     terminal: Option<Entity<TerminalPanel>>,
     context_menu: Option<ContextMenu>,
     problem: Option<Problem>,
+    /// "AI에게 물어보기" inside the error panel.
+    ai_explain: Entity<crate::ai_explain::AiExplain>,
+    /// "AI 요약" in the 정보 tab.
+    ai_summary: Entity<crate::ai_summary::AiSummary>,
     /// File viewer in the inspector's 코드 tab.
     code_view: Entity<CodeView>,
     /// The commit inspector can be closed; selecting a commit opens it again.
@@ -300,6 +304,8 @@ impl RepoView {
             terminal: None,
             context_menu: None,
             problem: None,
+            ai_explain: cx.new(|_| crate::ai_explain::AiExplain::new()),
+            ai_summary: cx.new(|_| crate::ai_summary::AiSummary::new()),
             code_view,
             // Starts closed; clicking a commit opens it.
             inspector_open: false,
@@ -490,6 +496,8 @@ impl RepoView {
         self.generation += 1;
         let generation = self.generation;
         self.detail = repo.detail(id).ok();
+        let wd = repo.workdir().to_path_buf();
+        self.ai_summary.update(cx, |s, cx| s.set_commit(wd, id, cx));
         self.files = Arc::from([]);
         self.selected_file = None;
         self.code_view.update(cx, |v, cx| v.set_spec(None, cx));
@@ -886,6 +894,9 @@ impl RepoView {
             self.message = Some(g.title.into());
         } else {
             self.error = Some(g.title.clone().into());
+            let unknown = gitnamoo_core::ai_prompt::is_unknown_error(op, &g);
+            let wd = self.repo.as_ref().map(|r| r.workdir().to_path_buf());
+            self.ai_explain.update(cx, |e, cx| e.set_problem(wd, op, &log, unknown, cx));
             self.problem = Some(Problem { op: op.to_string(), log, guide: g, show_log: false });
         }
         cx.notify();
@@ -1005,6 +1016,7 @@ impl RepoView {
                 d.child(div().text_xs().text_color(theme::text_muted()).child("이렇게 해보세요")).child(steps)
             })
             .when(!g.fixes.is_empty(), |d| d.child(buttons))
+            .child(self.ai_explain.clone())
             .child(
                 div()
                     .flex()
@@ -2283,6 +2295,7 @@ impl RepoView {
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme::text_soft()).whitespace_normal().child(
                 text(d.message.lines().next().unwrap_or("").to_string(), cx),
             ))
+            .child(self.ai_summary.clone())
             .child(
                 div()
                     .flex()
