@@ -18,6 +18,8 @@ pub enum Fix {
     PushSetUpstream,
     /// Pull first, then push again.
     PullThenPush,
+    /// `git push --force-with-lease` (asks for confirmation first).
+    ForcePush,
     MergeAbort,
     RebaseAbort,
     SequencerAbort,
@@ -38,6 +40,7 @@ impl Fix {
             Fix::StashOnly => "변경 사항 임시저장",
             Fix::PushSetUpstream => "원격 브랜치 만들고 올리기",
             Fix::PullThenPush => "받은 뒤 다시 올리기",
+            Fix::ForcePush => "강제로 올리기(안전)",
             Fix::MergeAbort => "병합 취소",
             Fix::RebaseAbort => "리베이스 취소",
             Fix::SequencerAbort => "체리픽/되돌리기 취소",
@@ -77,6 +80,14 @@ pub fn explain(op: &str, log: &str) -> Guide {
     if has(&["no local changes to save", "임시저장할 변경 사항이 없습니다"]) {
         return Guide { info: true, ..g("임시저장할 내용이 없어요", "작업 폴더에 바뀐 파일이 없습니다.", &[], &[]) };
     }
+    if has(&[crate::progress::STALLED.to_lowercase().as_str()]) {
+        return g(
+            "원격 저장소가 응답하지 않아요",
+            "오랫동안 아무 응답이 없어 작업을 멈췄습니다. 네트워크가 느리거나 서버에 문제가 있을 수 있습니다.",
+            &["인터넷·VPN 연결을 확인한 뒤 다시 시도하세요.", "로그인 창이 떠 있었다면 입력한 뒤 다시 시도하세요."],
+            &[Fix::Retry],
+        );
+    }
     if has(&["index.lock", "another git process seems to be running"]) {
         return g(
             "다른 Git 작업이 끝나지 않았어요",
@@ -104,6 +115,7 @@ pub fn explain(op: &str, log: &str) -> Guide {
             "원격 저장소에 로그인하지 못했어요",
             "저장된 로그인 정보가 없거나 만료되었습니다. 비공개 저장소라면 권한이 없을 수도 있습니다.",
             &[
+                "로그인 창에서 취소했거나 잘못 입력했다면 다시 시도해 사용자 이름과 비밀번호(GitHub 는 토큰)를 입력하세요.",
                 "터미널에서 같은 명령(예: git pull)을 한 번 실행해 로그인하면, 이후에는 앱에서도 동작합니다.",
                 "SSH 주소를 쓰고 있다면 SSH 키가 등록되어 있는지 확인하세요 (ssh -T git@github.com).",
                 "저장소 접근 권한이 있는지 관리자에게 확인하세요.",
@@ -171,12 +183,27 @@ pub fn explain(op: &str, log: &str) -> Guide {
             &[Fix::PushSetUpstream],
         );
     }
+    if has(&["stale info"]) {
+        return g(
+            "원격 브랜치가 그사이 바뀌었어요",
+            "마지막으로 최신화한 뒤 다른 사람이 원격 브랜치에 커밋을 올려서, 안전한 강제 올리기가 멈췄습니다. 그 커밋을 덮어쓰지 않았습니다.",
+            &["최신화나 받기로 원격 커밋을 확인한 뒤, 그래도 덮어써야 할 때만 다시 강제로 올리세요."],
+            &[Fix::PullRebase],
+        );
+    }
     if has(&["[rejected]", "non-fast-forward", "fetch first", "updates were rejected", "tip of your current branch is behind"]) {
         return g(
             "원격에 내가 받지 않은 커밋이 있어요",
             "다른 사람이 먼저 올린 커밋이 있어서 그대로 올리면 그 커밋이 사라질 수 있습니다.",
-            &["먼저 받기로 원격 커밋을 가져온 뒤 다시 올리세요."],
-            &[Fix::PullThenPush, Fix::PullRebase],
+            &[
+                "먼저 받기로 원격 커밋을 가져온 뒤 다시 올리세요.",
+                "리베이스 등으로 내 기록을 일부러 고친 경우에만 강제로 올리기(안전)를 쓰세요. 원격이 마지막 최신화 뒤 바뀌었으면 Git이 멈춥니다.",
+            ],
+            &if op.contains("올리기") {
+                vec![Fix::PullThenPush, Fix::PullRebase, Fix::ForcePush]
+            } else {
+                vec![Fix::PullThenPush, Fix::PullRebase]
+            },
         );
     }
     if has(&["you are not currently on a branch", "detached head"]) {
@@ -262,6 +289,11 @@ mod tests {
             explain("올리기", " ! [rejected]        main -> main (fetch first)").fixes[0],
             Fix::PullThenPush
         );
+        assert!(explain("올리기", " ! [rejected]        main -> main (non-fast-forward)").fixes.contains(&Fix::ForcePush));
+        assert!(!explain("받기", " ! [rejected] main (non-fast-forward)").fixes.contains(&Fix::ForcePush));
+        assert_eq!(explain("올리기", " ! [rejected]        main -> main (stale info)").fixes, vec![Fix::PullRebase]);
+        let stalled = format!("{} (180초 동안 응답 없음)", crate::progress::STALLED);
+        assert_eq!(explain("최신화", &stalled).fixes, vec![Fix::Retry]);
         assert_eq!(
             explain("받기", "error: Your local changes to the following files would be overwritten by merge:").fixes[0],
             Fix::StashAndPull
