@@ -18,6 +18,7 @@ use gitnamoo_core::guide::{self, Fix, Guide};
 use gitnamoo_core::{CommitDetail, History, ObjectId, RefKind, RefLabel, Repo, date};
 
 use crate::graph_paint;
+use crate::{help_content, help_view, tour_view};
 use crate::theme;
 use crate::recent;
 use crate::avatars;
@@ -829,6 +830,16 @@ impl RepoView {
         cx.notify();
     }
 
+    /// Switch to a screen for the manual ("이 화면 열기") or a tour step.
+    pub fn show_screen(&mut self, screen: help_content::Screen, window: &mut Window, cx: &mut Context<Self>) {
+        match screen {
+            help_content::Screen::Changes => self.show_changes(&ShowChanges, window, cx),
+            help_content::Screen::Commits => self.show_commits(&ShowCommits, window, cx),
+            help_content::Screen::Terminal if !self.terminal_open => self.toggle_terminal(&ToggleTerminal, window, cx),
+            _ => {}
+        }
+    }
+
     fn show_commits(&mut self, _: &ShowCommits, _: &mut Window, cx: &mut Context<Self>) {
         self.mode = Mode::Commits;
         if let Some(ix) = self.selected {
@@ -1081,6 +1092,15 @@ impl RepoView {
                             .child("로그 복사")
                             .on_click(cx.listener(move |this, _, _, cx| this.copy(log.clone(), cx))),
                     )
+                    .child({
+                        let topic = help_content::topic_for_guide(g);
+                        div()
+                            .id("problem-help")
+                            .cursor_pointer()
+                            .hover(|s| s.text_color(theme::text()))
+                            .child("자세히 보기")
+                            .on_click(move |_, window, cx| help_view::request(topic, window, cx))
+                    })
                     .child(div().flex_1())
                     .child(small_button("problem-close".into(), "닫기", false, cx.listener(|this, _, _, cx| {
                         this.problem = None;
@@ -1185,14 +1205,23 @@ impl RepoView {
                         d.child(div().text_xs().text_color(theme::text_muted()).child("업스트림 없음"))
                     }),
             )
-            .child(toolbar_button("fetch", icons::FETCH, "최신화", "Fetch", None, busy, cx.listener(|this, _, w, cx| this.fetch(&Fetch, w, cx))))
-            .child(toolbar_button("pull", icons::PULL, "받기", "Pull", (behind > 0).then_some(behind), busy, cx.listener(|this, _, w, cx| this.pull(&Pull, w, cx))))
-            .child(toolbar_button("push", icons::PUSH, "올리기", "Push", (ahead > 0).then_some(ahead), busy, cx.listener(|this, _, w, cx| this.push(&Push, w, cx))))
-            .child(toolbar_button("stash", icons::STASH, "임시저장", "Stash", None, busy, cx.listener(|this, _, w, cx| this.stash(&Stash, w, cx))))
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(toolbar_button("fetch", icons::FETCH, "최신화", "Fetch", None, busy, cx.listener(|this, _, w, cx| this.fetch(&Fetch, w, cx))))
+                    .child(toolbar_button("pull", icons::PULL, "받기", "Pull", (behind > 0).then_some(behind), busy, cx.listener(|this, _, w, cx| this.pull(&Pull, w, cx))))
+                    .child(toolbar_button("push", icons::PUSH, "올리기", "Push", (ahead > 0).then_some(ahead), busy, cx.listener(|this, _, w, cx| this.push(&Push, w, cx))))
+                    .child(toolbar_button("stash", icons::STASH, "임시저장", "Stash", None, busy, cx.listener(|this, _, w, cx| this.stash(&Stash, w, cx))))
+                    .child(tour_view::anchor("sync-buttons")),
+            )
             .child(div().flex_1().min_w_0().flex().justify_end().text_sm().child(status))
             .child(
                 div()
                     .id("toggle-terminal")
+                    .relative()
                     .ml_2()
                     .h(px(30.))
                     .px_2p5()
@@ -1207,8 +1236,10 @@ impl RepoView {
                     .hover(|s| s.bg(theme::hover()))
                     .tooltip(|_, cx| tooltip(if cfg!(target_os = "macos") { "터미널 (⌘J)" } else { "터미널 (Ctrl+J)" }, cx))
                     .child(icon(icons::TERMINAL, if self.terminal_open { theme::accent() } else { theme::text() }))
+                    .child(tour_view::anchor("terminal-button"))
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(&ToggleTerminal, w, cx))),
             )
+            .child(help_view::toolbar_button())
     }
 
     // ------------------------------------------------------------------ layout
@@ -1840,7 +1871,11 @@ impl RepoView {
             .text_size(px(13.))
             .text_color(theme::text_soft());
 
-        list = list
+        let nav = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
             .child(nav_button(
                 "nav-changes",
                 icons::CHANGES,
@@ -1857,6 +1892,9 @@ impl RepoView {
                 self.mode == Mode::Commits,
                 cx.listener(|this, _, w, cx| this.show_commits(&ShowCommits, w, cx)),
             ))
+            .child(tour_view::anchor("nav"));
+        list = list
+            .child(nav)
             .child(div().mx(px(SIDE_PAD)).mt(px(10.)).mb(px(2.)).h(px(1.)).flex_shrink_0().bg(theme::border()))
             .child(self.render_branch_filter());
 
@@ -1868,11 +1906,18 @@ impl RepoView {
                 continue;
             }
             let collapsed = self.collapsed.contains(key);
-            list = list.child(section_header(key, title, items.len(), collapsed, cx));
+            // Local branches are one block so the tour can point at them.
+            let mut block = div().id(SharedString::from(format!("refs-{key}"))).relative().flex().flex_col().gap(px(2.));
+            block = block.child(section_header(key, title, items.len(), collapsed, cx));
+            if kind == RefKind::Local {
+                block = block.child(tour_view::anchor("branches"));
+            }
             if collapsed && self.agents_filter_empty(cx) {
+                list = list.child(block);
                 continue;
             }
-            list = self.render_ref_items(kind, items, list, cx);
+            block = self.render_ref_items(kind, items, block, cx);
+            list = list.child(block);
         }
 
         list = self.render_remotes_section(list, cx);
@@ -2938,7 +2983,7 @@ impl Render for RepoView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Layouts are re-registered by every selectable text drawn this frame.
         self.selection.begin_frame();
-        let main = div().flex().flex_col().flex_1().min_w_0().h_full();
+        let main = div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(tour_view::anchor("main"));
         let main = match self.mode {
             Mode::Changes => main.child(self.changes_view.clone()),
             Mode::Commits => main

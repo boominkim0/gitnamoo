@@ -12,6 +12,10 @@ use crate::picker::{Picked, PickedMany, Picker};
 use crate::code_view::{CodeMode, CodeSpec, CodeView, OpenInTab};
 use gpui::Focusable;
 use crate::view::{OpenRepoTab, RepoView};
+use crate::help_content::Screen;
+use crate::help_view::{HelpEvent, HelpView, ShowHelp, StartTour};
+use crate::tour_view::{TourEvent, TourView};
+use crate::{tour_steps, tour_view};
 use crate::{CloseSettings, CloseTab, NewTab, NextTab, OpenRepo, OpenSettings, PrevTab, icons, recent, theme, update_check};
 
 pub const TAB_BAR_H: f32 = 38.0;
@@ -60,12 +64,28 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     active: usize,
     tab_scroll: ScrollHandle,
+    /// The manual, while it is open.
+    help: Option<(Entity<HelpView>, Subscription)>,
+    /// The first-run tour, while it runs.
+    tour: Option<(Entity<TourView>, Subscription)>,
+    /// The tour was finished or skipped before (never starts by itself again).
+    tour_seen: bool,
 }
 
 impl Workspace {
     pub fn new(paths: Vec<PathBuf>, active: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut this =
-            Self { focus: cx.focus_handle(), settings: None, ai_settings: None, tabs: Vec::new(), active: 0, tab_scroll: ScrollHandle::new() };
+        let tour_seen = !tour_steps::should_auto_start(recent::load_layout().get(tour_steps::DONE_KEY).map(String::as_str), true);
+        let mut this = Self {
+            focus: cx.focus_handle(),
+            settings: None,
+            ai_settings: None,
+            tabs: Vec::new(),
+            active: 0,
+            tab_scroll: ScrollHandle::new(),
+            help: None,
+            tour: None,
+            tour_seen,
+        };
         // Follow the system's light/dark switch when the theme is "시스템".
         cx.observe_window_appearance(window, |_, window, _| window.refresh()).detach();
         if paths.is_empty() {
@@ -194,6 +214,11 @@ impl Workspace {
             self.tabs.iter().enumerate().filter_map(|(i, t)| if let Tab::Repo(v, _) = t { Some((i, v.clone())) } else { None }).collect();
         for (i, v) in repos {
             v.update(cx, |v, cx| v.set_tab_active(i == ix, cx));
+        }
+        // First time a repository is on screen: show the tour once it has drawn.
+        if !self.tour_seen && self.tour.is_none() && matches!(self.tabs[ix], Tab::Repo(..)) {
+            self.tour_seen = true;
+            cx.defer_in(window, |this, window, cx| this.start_tour(window, cx));
         }
         let title = format!("{} — gitnamoo", self.title(ix, cx));
         window.set_window_title(&title);
@@ -433,6 +458,7 @@ impl Workspace {
                 .tooltip(|_, cx| crate::view::tooltip(if cfg!(target_os = "macos") { "설정 (⌘,)" } else { "설정 (Ctrl+,)" }, cx))
                 .child(gpui::svg().path(icons::SETTINGS).size(px(16.)).text_color(theme::text_soft()))
                 .children(update_check::dot(cx))
+                .child(tour_view::anchor("settings-button"))
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))),
         )
     }
@@ -445,6 +471,90 @@ impl Workspace {
             self.ai_settings = Some(cx.new(crate::ai_settings::AiSettings::new));
         }
         cx.notify();
+    }
+
+    /// ⌘/ · F1: open the manual (at the entry `help_view::request` asked for), or close it.
+    fn show_help(&mut self, _: &ShowHelp, window: &mut Window, cx: &mut Context<Self>) {
+        let topic = crate::help_view::take_request(cx);
+        // The tour covers the window; it mentions the manual at its last step.
+        if self.tour.is_some() {
+            return;
+        }
+        if self.help.is_some() && topic.is_none() {
+            self.close_help(window, cx);
+            return;
+        }
+        self.settings = None;
+        let has_repo = matches!(self.tabs[self.active], Tab::Repo(..));
+        let help = cx.new(|cx| HelpView::new(topic, has_repo, cx));
+        let sub = cx.subscribe_in(&help, window, |this, _, ev: &HelpEvent, window, cx| match ev {
+            HelpEvent::Close => this.close_help(window, cx),
+            HelpEvent::Open(screen) => {
+                this.close_help(window, cx);
+                this.show_screen(*screen, window, cx);
+            }
+        });
+        help.update(cx, |h, cx| h.focus(window, cx));
+        self.help = Some((help, sub));
+        cx.notify();
+    }
+
+    fn close_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.help.take().is_some() {
+            self.activate(self.active, window, cx);
+        }
+    }
+
+    fn start_tour_action(&mut self, _: &StartTour, window: &mut Window, cx: &mut Context<Self>) {
+        self.start_tour(window, cx);
+    }
+
+    /// Run the coach-mark tour on a repository tab.
+    fn start_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings = None;
+        self.help = None;
+        if !matches!(self.tabs[self.active], Tab::Repo(..))
+            && let Some(ix) = self.tabs.iter().position(|t| matches!(t, Tab::Repo(..)))
+        {
+            self.activate(ix, window, cx);
+        }
+        if tour_steps::steps().is_empty() {
+            return;
+        }
+        let tour = cx.new(TourView::new);
+        let sub = cx.subscribe_in(&tour, window, |this, tour, ev: &TourEvent, window, cx| match ev {
+            TourEvent::Show(screen) => {
+                this.show_screen(*screen, window, cx);
+                tour.update(cx, |t, cx| t.focus(window, cx));
+            }
+            TourEvent::Done => {
+                this.tour = None;
+                tour_view::set_watching(false, cx);
+                this.activate(this.active, window, cx);
+            }
+        });
+        tour_view::set_watching(true, cx);
+        if let Some(screen) = tour.read(cx).current_screen() {
+            self.show_screen(screen, window, cx);
+        }
+        tour.update(cx, |t, cx| t.focus(window, cx));
+        self.tour = Some((tour, sub));
+        cx.notify();
+    }
+
+    /// Go to a screen for the manual's "이 화면 열기" or a tour step.
+    fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        match screen {
+            Screen::Settings => self.open_settings(&OpenSettings, window, cx),
+            Screen::NewTab => self.new_tab(&NewTab, window, cx),
+            Screen::Tour => self.start_tour(window, cx),
+            Screen::Changes | Screen::Commits | Screen::Terminal => {
+                if let Tab::Repo(v, _) = &self.tabs[self.active] {
+                    let v = v.clone();
+                    v.update(cx, |v, cx| v.show_screen(screen, window, cx));
+                }
+            }
+        }
     }
 
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -583,6 +693,17 @@ impl Workspace {
                         )
                         .child(div().text_size(px(12.)).text_color(theme::text_muted()).child(RELEASES_URL.trim_start_matches("https://"))),
                 ),
+            )
+            .child(
+                row("도움말").child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .pt(px(1.))
+                        .child(settings_link("settings-help", "설명서 열기", cx.listener(|this, _, window, cx| this.show_help(&ShowHelp, window, cx))))
+                        .child(settings_link("settings-tour", "튜토리얼 다시 보기", cx.listener(|this, _, window, cx| this.start_tour(window, cx)))),
+                ),
             );
 
         Some(
@@ -607,12 +728,36 @@ impl Workspace {
     }
 }
 
+/// A bordered button in the settings card.
+fn settings_link(
+    id: &'static str,
+    label: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::sidebar_bg())
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::hover()))
+        .text_color(theme::text())
+        .child(label)
+        .on_click(on_click)
+}
+
 /// Where new versions are published.
 const RELEASES_URL: &str = "https://github.com/boominkim0/gitnamoo/releases";
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         theme::sync(window, cx);
+        tour_view::begin_frame(cx);
         let body: AnyElement = match &self.tabs[self.active] {
             Tab::Picker(p, _) => p.clone().into_any_element(),
             Tab::Repo(v, _) => v.clone().into_any_element(),
@@ -627,6 +772,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::open_repo))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::show_help))
+            .on_action(cx.listener(Self::start_tour_action))
             .relative()
             .size_full()
             .flex()
@@ -636,6 +783,8 @@ impl Render for Workspace {
             .child(self.render_tab_bar(cx))
             .child(div().flex_1().min_h_0().child(body))
             .children(self.render_settings(cx))
+            .children(self.help.as_ref().map(|(h, _)| gpui::deferred(h.clone()).with_priority(3)))
+            .children(self.tour.as_ref().map(|(t, _)| gpui::deferred(t.clone()).with_priority(4)))
     }
 }
 

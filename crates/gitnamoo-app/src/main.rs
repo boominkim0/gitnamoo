@@ -23,6 +23,8 @@ mod code_view;
 mod dirs;
 mod filetree;
 mod graph_paint;
+mod help_content;
+mod help_view;
 mod input;
 mod icons;
 mod image_view;
@@ -34,6 +36,8 @@ mod terminal;
 mod terminal_panel;
 mod theme;
 mod update_check;
+mod tour_steps;
+mod tour_view;
 mod view;
 mod workspace;
 
@@ -89,6 +93,8 @@ fn main() {
         cx.bind_keys(terminal::key_bindings());
         cx.bind_keys(changes::key_bindings());
         cx.bind_keys(code_view::key_bindings());
+        cx.bind_keys(help_view::key_bindings());
+        cx.bind_keys(tour_view::key_bindings());
         cx.bind_keys([
             KeyBinding::new(sec!("1"), ShowChanges, None),
             KeyBinding::new(sec!(","), OpenSettings, None),
@@ -134,6 +140,14 @@ fn main() {
                     MenuItem::action("받기 (Pull)", Pull),
                     MenuItem::action("올리기 (Push)", Push),
                     MenuItem::action("임시저장 (Stash)", Stash),
+                ],
+                disabled: false,
+            },
+            Menu {
+                name: "도움말".into(),
+                items: vec![
+                    MenuItem::action("gitnamoo 설명서", help_view::ShowHelp),
+                    MenuItem::action("튜토리얼 다시 보기", help_view::StartTour),
                 ],
                 disabled: false,
             },
