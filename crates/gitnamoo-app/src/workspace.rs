@@ -114,6 +114,12 @@ impl Workspace {
         let picker = cx.new(Picker::new);
         let sub = cx.subscribe_in(&picker, window, |this, picker, ev: &Picked, window, cx| {
             if let Some(ix) = this.tabs.iter().position(|t| matches!(t, Tab::Picker(p, _) if p == picker)) {
+                // Already open: go to that tab and drop this new-tab screen.
+                if let Some(open) = this.repo_tab_of(&ev.0, cx) {
+                    this.tabs.remove(ix);
+                    this.activate(if open > ix { open - 1 } else { open }, window, cx);
+                    return;
+                }
                 let tab = this.make_repo(ev.0.clone(), window, cx);
                 this.tabs[ix] = tab;
                 this.activate(ix, window, cx);
@@ -125,7 +131,12 @@ impl Workspace {
             let Some(ix) = this.tabs.iter().position(|t| matches!(t, Tab::Picker(p, _) if p == picker)) else { return };
             let mut first = true;
             let mut at = ix;
+            let mut already = None;
             for path in ev.0.clone() {
+                if let Some(open) = this.repo_tab_of(&path, cx) {
+                    already.get_or_insert(open);
+                    continue;
+                }
                 let tab = this.make_repo(path, window, cx);
                 if first {
                     this.tabs[ix] = tab;
@@ -137,6 +148,10 @@ impl Workspace {
             }
             if !first {
                 this.activate(ix, window, cx);
+            } else if let Some(open) = already {
+                // Everything picked was already open.
+                this.tabs.remove(ix);
+                this.activate(if open > ix { open - 1 } else { open }, window, cx);
             }
         });
         Tab::Picker(picker, (sub, many))
@@ -162,15 +177,19 @@ impl Workspace {
         Tab::Repo(view, (sub, open, open_repo))
     }
 
-    /// Switch to the tab of `path` if one is open, otherwise open it at `at`.
-    fn open_repo_tab(&mut self, path: PathBuf, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Index of the open repository tab for `path`, comparing real paths.
+    fn repo_tab_of(&self, path: &std::path::Path, cx: &gpui::App) -> Option<usize> {
         let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        let want = canon(&path);
-        let existing = self.tabs.iter().position(|t| match t {
+        let want = canon(path);
+        self.tabs.iter().position(|t| match t {
             Tab::Repo(v, _) => v.read(cx).path().is_some_and(|p| canon(p) == want),
             _ => false,
-        });
-        let ix = match existing {
+        })
+    }
+
+    /// Switch to the tab of `path` if one is open, otherwise open it at `at`.
+    fn open_repo_tab(&mut self, path: PathBuf, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = match self.repo_tab_of(&path, cx) {
             Some(ix) => ix,
             None => {
                 let tab = self.make_repo(path, window, cx);
