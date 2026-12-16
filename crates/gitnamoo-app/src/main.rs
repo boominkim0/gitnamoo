@@ -95,6 +95,7 @@ fn main() {
         cx.bind_keys(code_view::key_bindings());
         cx.bind_keys(help_view::key_bindings());
         cx.bind_keys(tour_view::key_bindings());
+        cx.bind_keys(view::history_search::key_bindings());
         cx.bind_keys([
             KeyBinding::new(sec!("1"), ShowChanges, None),
             KeyBinding::new(sec!(","), OpenSettings, None),
@@ -134,6 +135,8 @@ fn main() {
                     MenuItem::action("새로고침", Refresh),
                     MenuItem::action("사이드바 보기/숨기기", ToggleSidebar),
                     MenuItem::action("터미널 보기/숨기기", ToggleTerminal),
+                    MenuItem::action("커밋 검색", view::history_search::FindCommits),
+                    MenuItem::action("작업 기록 (Reflog)", view::history_search::ShowReflog),
                     MenuItem::action("Gravatar 프로필 사진 켜기/끄기", ToggleGravatar),
                     MenuItem::separator(),
                     MenuItem::action("최신화 (Fetch)", Fetch),

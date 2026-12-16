@@ -8,12 +8,15 @@ pub mod conflict;
 pub mod date;
 pub mod graph;
 pub mod guide;
+pub mod history;
 pub mod lru;
 pub mod progress;
+pub mod rebase_plan;
 pub mod remote;
 pub mod repo;
-pub mod stage_parts;
 pub mod scan;
+pub mod stage_parts;
+pub mod undo;
 pub mod watch;
 pub mod worktree;
 
