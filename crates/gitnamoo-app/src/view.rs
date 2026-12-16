@@ -31,6 +31,19 @@ use crate::input::{EnterPressed, TextInput};
 use crate::terminal_panel::TerminalPanel;
 use crate::{CopyText, ToggleTerminal, Fetch, Pull, Push, Refresh, SelectNext, SelectPrev, ShowChanges, ShowCommits, Stash, ToggleSidebar};
 
+#[path = "history_search.rs"]
+pub(crate) mod history_search;
+#[path = "history_panels.rs"]
+mod history_panels;
+#[path = "history_extras.rs"]
+mod history_extras;
+#[path = "history_rebase.rs"]
+mod history_rebase;
+
+use history_extras::UndoPlan;
+use history_search::HistoryState;
+use gitnamoo_core::undo::Mode as UndoMode;
+
 const ROW_H: f32 = 24.0;
 pub(crate) const DIFF_ROW_H: f32 = 18.0;
 
@@ -116,6 +129,11 @@ enum MenuCmd {
     CopyMessages,
     CopyPath,
     CopyFullPath,
+    CreateTag,
+    PushTag,
+    CleanupFromHere,
+    FileHistory,
+    Blame,
 }
 
 struct ContextMenu {
@@ -204,6 +222,8 @@ pub struct RepoView {
     /// Collapsed folders in the inspector's file tree.
     code_collapsed: HashSet<String>,
     changes_view: Entity<ChangesView>,
+    /// Commits-screen features: search, file history, blame, undo, tags…
+    hx: HistoryState,
     _subscriptions: Vec<Subscription>,
 
     selected: Option<usize>,
@@ -240,6 +260,7 @@ impl RepoView {
                 }
                 ChangesEvent::Committed => {
                     this.message = Some("커밋 완료".into());
+                    this.offer_commit_undo(cx);
                     this.reload(cx);
                 }
             }),
@@ -320,6 +341,7 @@ impl RepoView {
             stashes: Arc::from([]),
             mode: Mode::Commits,
             changes_view,
+            hx: HistoryState::default(),
             _subscriptions: subscriptions,
             selected: None,
             detail: None,
@@ -395,6 +417,7 @@ impl RepoView {
                     .and_then(|h| history.graph_rows(h as usize..h as usize + 1).first().map(|r| (r.color, r.lane)));
                 self.history = Some(history);
                 self.repo = Some(l.repo);
+                self.history_reloaded(cx);
                 // Restore the selection without switching screens or jumping:
                 // a reload only scrolls if the kept commit went out of view.
                 self.selected = sel;
@@ -497,6 +520,7 @@ impl RepoView {
 
         let first_parent = self.detail.as_ref().and_then(|d| d.parents.first().copied());
         let workdir = repo.workdir().to_path_buf();
+        self.load_signature(id, cx);
         cx.spawn(async move |this, cx| {
             let files = cx
                 .background_executor()
@@ -648,11 +672,13 @@ impl RepoView {
         };
         match cmd {
             MenuCmd::CherryPick => self.run_sequencer("체리픽", move |wd| cli::cherry_pick(wd, &oldest_first), window, cx),
+            MenuCmd::CreateTag => self.open_tag_prompt(newest_first[0].clone(), window, cx),
+            MenuCmd::CleanupFromHere => self.open_rebase(rows[0], window, cx),
             MenuCmd::Revert => {
                 let msg = if n == 1 { "이 커밋을 되돌리는 새 커밋을 만들까요?".to_string() } else { format!("커밋 {n}개를 되돌리는 새 커밋들을 만들까요?") };
                 self.confirm(msg, "최신 커밋부터 하나씩 되돌림 커밋이 만들어집니다.", "되돌리기", window, cx, move |this, cx| {
                     let ids = newest_first.clone();
-                    this.run_git("되돌리기", move |wd| cli::revert(wd, &ids), cx)
+                    this.run_git_undoable("되돌리기", UndoPlan::Head(UndoMode::Keep), move |wd| cli::revert(wd, &ids), cx)
                 });
             }
             MenuCmd::ResetMixed | MenuCmd::ResetHard => {
@@ -667,7 +693,8 @@ impl RepoView {
                 };
                 self.confirm(msg, detail, if hard { "모두 버리고 리셋" } else { "리셋" }, window, cx, move |this, cx| {
                     let mode = if hard { cli::ResetMode::Hard } else { cli::ResetMode::Mixed };
-                    this.run_git("리셋", move |wd| cli::reset(wd, &target, mode), cx)
+                    let undo = UndoPlan::Head(if hard { UndoMode::Keep } else { UndoMode::Mixed });
+                    this.run_git_undoable("리셋", undo, move |wd| cli::reset(wd, &target, mode), cx)
                 });
             }
             MenuCmd::CopyIds => self.copy(newest_first.join("\n"), cx),
@@ -704,10 +731,23 @@ impl RepoView {
         let window_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             let wd = workdir.clone();
-            let res = cx.background_executor().spawn(async move { op(&wd) }).await;
+            let (res, undo) = cx
+                .background_executor()
+                .spawn(async move {
+                    let before = gitnamoo_core::undo::head_state(&wd).ok();
+                    let res = op(&wd);
+                    let after = gitnamoo_core::undo::head_state(&wd).ok();
+                    let undo = before.zip(after).and_then(|(b, a)| gitnamoo_core::undo::Undo::for_head_change(b, a, UndoMode::Keep));
+                    let undo = undo.filter(|_| res.is_ok());
+                    (res, undo)
+                })
+                .await;
             let failed = res.as_ref().err().map(|e| format!("{e:#}"));
             this.update(cx, |this, cx| {
                 this.busy = None;
+                if let Some(u) = undo {
+                    this.show_undo(format!("{label} 완료"), u, cx);
+                }
                 match &failed {
                     None => this.message = Some(format!("{label} 완료").into()),
                     Some(e) => this.error = Some(e.clone().into()),
@@ -746,7 +786,7 @@ impl RepoView {
     }
 
     fn select_prev(&mut self, _: &SelectPrev, _: &mut Window, cx: &mut Context<Self>) {
-        if self.mode != Mode::Commits {
+        if self.mode != Mode::Commits || self.step_filtered(false, cx) {
             return;
         }
         if let Some(ix) = self.selected.filter(|i| *i > 0) {
@@ -756,7 +796,7 @@ impl RepoView {
     }
 
     fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        if self.mode != Mode::Commits {
+        if self.mode != Mode::Commits || self.step_filtered(true, cx) {
             return;
         }
         let len = self.history.as_ref().map_or(0, |h| h.len());
@@ -1139,6 +1179,7 @@ impl RepoView {
             .child(toolbar_button("pull", icons::PULL, "받기", "Pull", (behind > 0).then_some(behind), busy, cx.listener(|this, _, w, cx| this.pull(&Pull, w, cx))))
             .child(toolbar_button("push", icons::PUSH, "올리기", "Push", (ahead > 0).then_some(ahead), busy, cx.listener(|this, _, w, cx| this.push(&Push, w, cx))))
             .child(toolbar_button("stash", icons::STASH, "임시저장", "Stash", None, busy, cx.listener(|this, _, w, cx| this.stash(&Stash, w, cx))))
+            .child(toolbar_button("reflog", icons::LIST, "작업 기록", "Reflog", None, false, cx.listener(|this, _, w, cx| this.show_reflog(&history_search::ShowReflog, w, cx))))
             .child(div().flex_1().min_w_0().flex().justify_end().text_sm().child(status))
             .child(
                 div()
@@ -1239,6 +1280,7 @@ impl RepoView {
                         ("이 태그로 체크아웃 (detached)".to_string(), MenuCmd::CheckoutDetached, false),
                         (format!("'{n}'에서 새 브랜치…"), MenuCmd::NewBranch, false),
                         ("이름 복사".to_string(), MenuCmd::CopyName, false),
+                        (format!("태그 '{n}' 올리기 (push)"), MenuCmd::PushTag, false),
                         (format!("태그 '{n}' 삭제…"), MenuCmd::Delete, true),
                     ],
                     RefKind::Stash => Vec::new(),
@@ -1254,22 +1296,39 @@ impl RepoView {
                     ("커밋 메시지 복사".to_string(), MenuCmd::CopyMessages, false),
                 ]
             }
-            MenuTarget::Commits(_) => vec![
-                ("이 커밋 체크아웃 (detached)".to_string(), MenuCmd::Checkout, false),
-                ("여기서 새 브랜치…".to_string(), MenuCmd::NewBranch, false),
-                (format!("'{cur}'에 체리픽"), MenuCmd::CherryPick, false),
-                ("되돌리기 (revert)…".to_string(), MenuCmd::Revert, false),
-                ("커밋 ID 복사".to_string(), MenuCmd::CopyIds, false),
-                ("짧은 ID 복사".to_string(), MenuCmd::CopyShortIds, false),
-                ("커밋 메시지 복사".to_string(), MenuCmd::CopyMessages, false),
-                (format!("'{cur}'을(를) 여기로 리셋 (변경 유지)…"), MenuCmd::ResetMixed, true),
-                (format!("'{cur}'을(를) 여기로 리셋 (모두 버림)…"), MenuCmd::ResetHard, true),
-            ],
-            MenuTarget::Path(_) => vec![
-                ("경로 복사".to_string(), MenuCmd::CopyPath, false),
-                ("전체 경로 복사".to_string(), MenuCmd::CopyFullPath, false),
-                ("이름 복사".to_string(), MenuCmd::CopyName, false),
-            ],
+            MenuTarget::Commits(rows) => {
+                let mut v = vec![
+                    ("이 커밋 체크아웃 (detached)".to_string(), MenuCmd::Checkout, false),
+                    ("여기서 새 브랜치…".to_string(), MenuCmd::NewBranch, false),
+                    ("태그 만들기…".to_string(), MenuCmd::CreateTag, false),
+                    (format!("'{cur}'에 체리픽"), MenuCmd::CherryPick, false),
+                    ("되돌리기 (revert)…".to_string(), MenuCmd::Revert, false),
+                ];
+                // Interactive rebase works on the checked-out branch's own commits.
+                if rows.first().is_some_and(|&r| self.history.as_ref().is_some_and(|h| h.is_on_head(r) && !h.is_stash(r))) {
+                    v.push(("여기부터 커밋 정리 (rebase -i)…".to_string(), MenuCmd::CleanupFromHere, false));
+                }
+                v.extend([
+                    ("커밋 ID 복사".to_string(), MenuCmd::CopyIds, false),
+                    ("짧은 ID 복사".to_string(), MenuCmd::CopyShortIds, false),
+                    ("커밋 메시지 복사".to_string(), MenuCmd::CopyMessages, false),
+                    (format!("'{cur}'을(를) 여기로 리셋 (변경 유지)…"), MenuCmd::ResetMixed, true),
+                    (format!("'{cur}'을(를) 여기로 리셋 (모두 버림)…"), MenuCmd::ResetHard, true),
+                ]);
+                v
+            }
+            MenuTarget::Path(path) => {
+                let mut v = vec![("파일 이력".to_string(), MenuCmd::FileHistory, false)];
+                if self.files.iter().any(|f| f.path == *path && f.kind != cli::ChangeKind::Deleted) {
+                    v.push(("줄마다 작성자 보기 (blame)".to_string(), MenuCmd::Blame, false));
+                }
+                v.extend([
+                    ("경로 복사".to_string(), MenuCmd::CopyPath, false),
+                    ("전체 경로 복사".to_string(), MenuCmd::CopyFullPath, false),
+                    ("이름 복사".to_string(), MenuCmd::CopyName, false),
+                ]);
+                v
+            }
             MenuTarget::Stash(_) => vec![
                 ("보기".to_string(), MenuCmd::Show, false),
                 ("적용".to_string(), MenuCmd::StashApply, false),
@@ -1314,6 +1373,16 @@ impl RepoView {
                 return;
             }
             MenuTarget::Path(path) => {
+                match cmd {
+                    MenuCmd::FileHistory => return self.open_file_history(path, cx),
+                    MenuCmd::Blame => {
+                        if let Some(id) = self.detail.as_ref().map(|d| d.id) {
+                            self.open_blame(path, id, cx);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
                 let text = match cmd {
                     MenuCmd::CopyPath => path,
                     MenuCmd::CopyFullPath => match self.repo.as_ref() {
@@ -1337,12 +1406,13 @@ impl RepoView {
             MenuCmd::Rename => {
                 self.open_name_prompt("브랜치 이름 바꾸기", NameAction::Rename { old: name.clone() }, &name, window, cx)
             }
-            MenuCmd::Merge => self.run_git("병합", move |wd| cli::merge(wd, &name), cx),
+            MenuCmd::Merge => self.run_git_undoable("병합", UndoPlan::Head(UndoMode::Keep), move |wd| cli::merge(wd, &name), cx),
+            MenuCmd::PushTag => self.push_tag(name, cx),
             MenuCmd::Rebase => {
                 let cur = self.head_branch.clone().unwrap_or_else(|| "HEAD".into());
                 let msg = format!("'{cur}'을(를) '{name}' 위로 리베이스할까요?");
                 self.confirm(msg, "커밋 기록이 새로 쓰입니다. 이미 올린 브랜치라면 강제로 올리기(force push)가 필요할 수 있습니다.", "리베이스", window, cx, move |this, cx| {
-                    this.run_git("리베이스", move |wd| cli::rebase(wd, &name), cx)
+                    this.run_git_undoable("리베이스", UndoPlan::Head(UndoMode::Keep), move |wd| cli::rebase(wd, &name), cx)
                 });
             }
             MenuCmd::Push => self.run_git("올리기", move |wd| cli::push_branch(wd, &name), cx),
@@ -1386,6 +1456,7 @@ impl RepoView {
     /// Delete a local branch; if git refuses because it is unmerged, offer force delete.
     fn delete_branch(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workdir) = self.repo.as_ref().map(|r| r.workdir().to_path_buf()) else { return };
+        let tip = self.refs.iter().find(|r| r.kind == RefKind::Local && *r.name == *name).map(|r| r.target);
         let msg = format!("브랜치 '{name}'을(를) 삭제할까요?");
         let answer = window.prompt(PromptLevel::Warning, &msg, None, &["삭제", "취소"], cx);
         let window_handle = window.window_handle();
@@ -1400,6 +1471,10 @@ impl RepoView {
                 Ok(()) => {
                     this.update(cx, |this, cx| {
                         this.message = Some(format!("'{name}' 삭제 완료").into());
+                        if let Some(id) = tip {
+                            let undo = gitnamoo_core::undo::Undo::RestoreBranch { name: name.clone(), id };
+                            this.show_undo(format!("'{name}' 삭제 완료"), undo, cx);
+                        }
                         this.reload(cx);
                     })
                     .ok();
@@ -1417,8 +1492,12 @@ impl RepoView {
                     if let Ok(force) = force
                         && force.await == Ok(0)
                     {
-                        this.update(cx, |this, cx| {
-                            this.run_git("브랜치 강제 삭제", move |wd| cli::delete_branch(wd, &name, true), cx)
+                        this.update(cx, |this, cx| match tip {
+                            Some(id) => {
+                                let plan = UndoPlan::Branch { name: name.clone(), id };
+                                this.run_git_undoable("브랜치 강제 삭제", plan, move |wd| cli::delete_branch(wd, &name, true), cx)
+                            }
+                            None => this.run_git("브랜치 강제 삭제", move |wd| cli::delete_branch(wd, &name, true), cx),
                         })
                         .ok();
                     }
@@ -1840,6 +1919,8 @@ impl RepoView {
             }
         }
 
+        list = self.render_submodules(list, cx);
+
         let stash_collapsed = self.collapsed.contains("stash");
         if !self.stashes.is_empty() {
             list = list.child(section_header("stash", "임시저장", self.stashes.len(), stash_collapsed, cx));
@@ -1874,6 +1955,9 @@ impl RepoView {
         let Some(history) = self.history.clone() else {
             return div().flex_1().into_any_element();
         };
+        if let Some(rows) = self.search_rows() {
+            return self.render_filtered_commits(rows, cx);
+        }
         let count = history.len();
         let cols = self.cols;
         let graph_w = self.graph_width();
@@ -2302,6 +2386,9 @@ impl RepoView {
                     .when(!same_committer, |el| {
                         el.child(row("커미터", committer_el)).child(row("커밋일", commit_date_el))
                     })
+                    .when_some(self.signature_label(d.id), |el, (label, color)| {
+                        el.child(row("서명", div().text_color(color).child(label).into_any_element()))
+                    })
                     .when(!d.parents.is_empty(), |el| el.child(row("부모", parents.into_any_element())))
                     .when(!labels.is_empty(), |el| el.child(row("참조", refs.into_any_element()))),
             )
@@ -2421,7 +2508,8 @@ impl RepoView {
             .border_color(theme::border())
             .text_xs()
             .text_color(theme::text_muted())
-            .child(format!("파일 {}개", self.files.len()))
+            .child(div().flex_1().child(format!("파일 {}개", self.files.len())))
+            .children(self.render_file_tools(cx))
             .child(filetree::toggle("fv-code", cx));
 
         let left = div()
@@ -2903,6 +2991,7 @@ impl Render for RepoView {
         let main = match self.mode {
             Mode::Changes => main.child(self.changes_view.clone()),
             Mode::Commits => main
+                .children(self.render_search_bar(cx))
                 .child(self.render_commits(cx))
                 .when(self.history.is_some() && self.inspector_open, |d| {
                     if self.multi.len() > 1 {
@@ -2929,6 +3018,9 @@ impl Render for RepoView {
             .on_action(cx.listener(Self::copy_text))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::find_commits))
+            .on_action(cx.listener(Self::close_history_panel))
+            .on_action(cx.listener(Self::show_reflog))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -2984,6 +3076,10 @@ impl Render for RepoView {
             )
             .children(self.render_context_menu(cx))
             .children(self.render_name_prompt(cx))
+            .children(self.render_history_panel(cx))
+            .children(self.render_rebase_panel(cx))
+            .children(self.render_tag_prompt(cx))
+            .children(self.render_undo_toast(cx))
             .children(self.render_problem(cx))
     }
 }

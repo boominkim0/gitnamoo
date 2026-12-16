@@ -169,6 +169,8 @@ pub struct CodeView {
     focus: FocusHandle,
     /// Shared horizontal offset of both comparison columns.
     split_x: f32,
+    /// The file is a Git LFS pointer (its real content lives in LFS storage).
+    lfs: bool,
 }
 
 impl EventEmitter<OpenInTab> for CodeView {}
@@ -203,6 +205,7 @@ impl CodeView {
             scroll,
             focus: cx.focus_handle(),
             split_x: 0.0,
+            lfs: false,
         }
     }
 
@@ -328,6 +331,7 @@ impl CodeView {
                 if diff.is_some() {
                     this.diff = diff;
                 }
+                this.lfs = this.diff.as_deref().is_some_and(gitnamoo_core::history::diff_is_lfs_pointer);
                 this.show(body);
                 cx.notify();
             })
@@ -629,6 +633,7 @@ impl Render for CodeView {
                         ))
                     }),
             )
+            .when(self.lfs, |d| d.child(lfs_badge()))
             .when(!self.standalone && self.spec.is_some(), |d| {
                 d.child(
                     div()
@@ -780,6 +785,21 @@ impl Render for CodeView {
             .child(toolbar)
             .child(body)
     }
+}
+
+/// "LFS 파일" label for a Git LFS pointer file (also used by 작업사항).
+pub fn lfs_badge() -> impl IntoElement {
+    div()
+        .id("lfs-badge")
+        .flex_shrink_0()
+        .px(px(6.))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(theme::border())
+        .text_xs()
+        .text_color(theme::text_muted())
+        .tooltip(|_, cx| crate::view::tooltip("Git LFS 포인터 파일입니다. 실제 내용은 LFS 저장소에 있습니다.", cx))
+        .child("LFS 파일")
 }
 
 impl gpui::Focusable for CodeView {

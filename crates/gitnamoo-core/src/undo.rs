@@ -50,6 +50,15 @@ impl Undo {
     }
 }
 
+/// After a commit was just made: undo it with `reset --soft HEAD^`.
+pub fn last_commit_undo(workdir: &Path) -> Option<Undo> {
+    let after = head_state(workdir).ok()?;
+    let parent = run(workdir, &["rev-parse", "-q", "--verify", "HEAD^"]).ok()?;
+    let parent = ObjectId::from_hex(String::from_utf8_lossy(&parent).trim().as_bytes()).ok()?;
+    let before = HeadState { head: Some(parent), branch: after.branch.clone() };
+    Undo::for_head_change(before, after, Mode::Soft)
+}
+
 /// Undo the operation. Refuses when the repository has moved on since.
 pub fn apply(workdir: &Path, undo: &Undo) -> Result<()> {
     match undo {

@@ -813,6 +813,7 @@ impl Render for ChangesView {
                 .text_xs()
                 .child(div().font_weight(FontWeight::MEDIUM).truncate().child(p.primary.clone()))
                 .child(div().text_color(theme::text_muted()).child(if p.staged { "준비됨" } else { "작업 폴더" }))
+                .when(gitnamoo_core::history::diff_is_lfs_pointer(&diff), |d| d.child(crate::code_view::lfs_badge()))
                 .when(p.paths.len() > 1, |d| {
                     d.child(div().text_color(theme::text_muted()).child(format!("· {}개 선택됨", p.paths.len())))
                 })

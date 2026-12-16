@@ -116,6 +116,9 @@ fn undo_commit_reset_and_branch_delete() {
     assert_eq!(undo::head_state(&dir).unwrap(), before);
     assert_eq!(text(&dir, &["diff", "--cached", "--name-only"]), "a.txt");
     sh(&dir, &["commit", "-qm", "second again"]);
+    // The same undo, worked out after the fact (commit made elsewhere).
+    let u = undo::last_commit_undo(&dir).unwrap();
+    assert!(matches!(&u, undo::Undo::Reset { before: b, mode: undo::Mode::Soft, .. } if b.head == before.head));
 
     // Undo a hard reset with --keep.
     let before = undo::head_state(&dir).unwrap();
