@@ -57,6 +57,16 @@ impl Operation {
         }
     }
 
+    /// Name of the operation itself ("병합", "리베이스", …).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Merge => "병합",
+            Self::Rebase { .. } => "리베이스",
+            Self::CherryPick => "체리픽",
+            Self::Revert => "되돌리기",
+        }
+    }
+
     /// Short names of git's "ours" and "theirs". During a rebase git replays
     /// my commits onto the other branch, so "ours" is the branch being
     /// rebased onto and "theirs" is my commit.
@@ -495,6 +505,7 @@ mod tests {
         assert_eq!(Operation::Rebase { done: 1, total: 3 }.sides(), ("올라갈 쪽", "내 커밋"));
         assert_eq!(Operation::Rebase { done: 2, total: 5 }.label(), "리베이스 중 2/5");
         assert_eq!(Operation::Rebase { done: 0, total: 0 }.label(), "리베이스 중");
+        assert_eq!(Operation::Revert.name(), "되돌리기");
         assert_eq!(ConflictKind::DeletedByUs.describe(Some(Operation::Rebase { done: 0, total: 0 })), "올라갈 쪽에서 삭제");
         assert_eq!(ConflictKind::DeletedByThem.describe(None), "상대 것에서 삭제");
     }

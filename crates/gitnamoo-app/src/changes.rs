@@ -1,11 +1,13 @@
 //! "작업사항" screen: unstaged / staged files, working-tree diff, and commit box.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
 use gitnamoo_core::cli::{self, FileDiff, StatusEntry};
+use gitnamoo_core::conflict;
+use gitnamoo_core::stage_parts::{self, Patch, RowTarget};
 use gpui::{
     App, ClickEvent, Context, CursorStyle, Entity, EventEmitter, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render,
@@ -27,11 +29,21 @@ use crate::selection::{Doc, SelectHost, Selection};
 use crate::view::{DIFF_ROW_H, change_color, diff_row_with};
 use crate::{icons, image_view, recent, scrollbar, theme};
 
+#[path = "changes_amend.rs"]
+mod amend;
+#[path = "changes_conflict.rs"]
+mod conflicts;
+#[path = "changes_lines.rs"]
+mod lines;
+
 pub enum ChangesEvent {
     /// Number of changed paths after a status refresh.
     Count(usize),
     /// A commit was created; history must be reloaded.
     Committed,
+    /// History changed for another reason (a merge or rebase was continued or
+    /// aborted): reload it and show the message.
+    HistoryChanged(SharedString),
     /// An operation failed: show the guidance panel.
     Problem { op: &'static str, log: String },
 }
@@ -86,6 +98,23 @@ pub struct ChangesView {
     unstaged_scroll: UniformListScrollHandle,
     staged_scroll: UniformListScrollHandle,
     diff_scroll: UniformListScrollHandle,
+    /// Parsed patch of the shown diff when single hunks/lines may be applied.
+    patch: Option<Arc<Patch>>,
+    /// Hunk/line each diff row stands for.
+    targets: Arc<[RowTarget]>,
+    /// Diff rows picked in the gutter for "고른 줄 준비/취소".
+    picked_rows: BTreeSet<usize>,
+    row_anchor: Option<usize>,
+    /// "마지막 커밋 고치기" is on.
+    amend: bool,
+    /// The last commit is already on a remote branch.
+    amend_pushed: bool,
+    /// Title and description typed before amend filled in the last message.
+    amend_saved: Option<(String, String)>,
+    /// Operation in progress and conflicted files.
+    conflicts: conflict::State,
+    /// Conflict regions of the picked conflicted file, shown instead of a diff.
+    conflict_doc: Option<conflicts::ConflictDoc>,
 }
 
 impl EventEmitter<ChangesEvent> for ChangesView {}
@@ -132,6 +161,15 @@ impl ChangesView {
             unstaged_scroll: UniformListScrollHandle::new(),
             staged_scroll: UniformListScrollHandle::new(),
             diff_scroll,
+            patch: None,
+            targets: Arc::from([]),
+            picked_rows: BTreeSet::new(),
+            row_anchor: None,
+            amend: false,
+            amend_pushed: false,
+            amend_saved: None,
+            conflicts: conflict::State::default(),
+            conflict_doc: None,
         }
     }
 
@@ -150,6 +188,21 @@ impl ChangesView {
     }
 
     fn set_diff(&mut self, diff: FileDiff) {
+        self.set_diff_with(diff, None);
+    }
+
+    /// Show `diff`; `patch` (from the same `git diff`) enables hunk and line actions.
+    fn set_diff_with(&mut self, diff: FileDiff, patch: Option<Patch>) {
+        self.targets = if patch.is_some() { stage_parts::row_targets(&diff).into() } else { Arc::from([]) };
+        self.patch = patch.map(Arc::new);
+        // A refresh that shows the same diff keeps the picked lines.
+        let same = self.diff.lines.len() == diff.lines.len()
+            && self.diff.lines.iter().zip(&diff.lines).all(|(a, b)| a.kind == b.kind && a.text == b.text);
+        if !same || self.patch.is_none() {
+            self.picked_rows.clear();
+            self.row_anchor = None;
+        }
+        self.conflict_doc = None;
         self.images = None;
         self.diff = Arc::new(diff);
         self.selection.set_diff(self.diff.clone());
@@ -159,9 +212,15 @@ impl ChangesView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let Some(workdir) = self.workdir.clone() else { return };
         cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { cli::status(&workdir) }).await;
+            let res = cx
+                .background_executor()
+                .spawn(async move { cli::status(&workdir).map(|st| (st, conflict::state(&workdir).unwrap_or_default())) })
+                .await;
             this.update(cx, |this, cx| match res {
-                Ok(entries) => this.set_entries(entries, cx),
+                Ok((entries, conflicts)) => {
+                    this.conflicts = conflicts;
+                    this.set_entries(entries, cx)
+                }
                 Err(e) => {
                     this.error = Some(format!("{e:#}").into());
                     cx.notify();
@@ -300,6 +359,7 @@ impl ChangesView {
         };
         let primary = pick.primary.clone();
         self.pick = Some(pick);
+        self.picked_rows.clear();
         self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.load_diff(staged, primary, cx);
         cx.notify();
@@ -308,8 +368,13 @@ impl ChangesView {
     fn load_diff(&mut self, staged: bool, path: String, cx: &mut Context<Self>) {
         let Some(workdir) = self.workdir.clone() else { return };
         let untracked = !staged && self.entry(false, &path).is_some_and(|e| e.unstaged == Some(cli::ChangeKind::Untracked));
+        let unmerged = !staged && self.entry(false, &path).is_some_and(|e| e.unstaged == Some(cli::ChangeKind::Unmerged));
         self.generation += 1;
         let generation = self.generation;
+        if unmerged {
+            self.load_conflict(path, generation, cx);
+            return;
+        }
         if let Some(format) = image_view::format_for(&path) {
             // Image: show the previous version next to the new one.
             cx.spawn(async move |this, cx| {
@@ -351,12 +416,18 @@ impl ChangesView {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { cli::working_diff(&workdir, &path, staged, untracked) })
+                .spawn(async move {
+                    if untracked {
+                        cli::working_diff(&workdir, &path, staged, untracked).map(|d| (d, None))
+                    } else {
+                        stage_parts::load(&workdir, &path, staged)
+                    }
+                })
                 .await;
             this.update(cx, |this, cx| {
                 if this.generation == generation {
                     match res {
-                        Ok(d) => this.set_diff(d),
+                        Ok((d, patch)) => this.set_diff_with(d, patch),
                         Err(e) => this.error = Some(format!("{e:#}").into()),
                     }
                     cx.notify();
@@ -397,6 +468,8 @@ impl ChangesView {
                                     body.update(cx, |i, cx| i.reset(window, cx));
                                 })
                                 .ok();
+                            this.amend = false;
+                            this.amend_saved = None;
                             cx.emit(ChangesEvent::Committed);
                         }
                     }
@@ -429,7 +502,7 @@ impl ChangesView {
         let summary = self.title.read(cx).text().trim().to_string();
         let body = self.body.read(cx).text().trim_end().to_string();
         let message = if body.trim().is_empty() { summary.clone() } else { format!("{summary}\n\n{body}") };
-        if self.staged.is_empty() {
+        if self.staged.is_empty() && !self.amend {
             self.error = Some("준비된 파일이 없습니다".into());
             cx.notify();
             return;
@@ -441,7 +514,11 @@ impl ChangesView {
             cx.notify();
             return;
         }
-        self.run(move |wd| cli::commit(wd, &message), true, window, cx);
+        if self.amend {
+            self.run(move |wd| stage_parts::commit_amend(wd, &message), true, window, cx);
+        } else {
+            self.run(move |wd| cli::commit(wd, &message), true, window, cx);
+        }
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -728,7 +805,7 @@ const ROW_PAD: f32 = 12.0;
 impl Render for ChangesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.selection.begin_frame();
-        let can_commit = !self.staged.is_empty() && !self.busy;
+        let can_commit = (!self.staged.is_empty() || self.amend) && !self.busy;
         let commit_button = div()
             .id("commit-btn")
             .flex_shrink_0()
@@ -747,7 +824,7 @@ impl Render for ChangesView {
                     .hover(|s| s.opacity(0.9))
                     .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
             })
-            .child(format!("커밋 ({})", self.staged.len()));
+            .child(if self.amend { format!("커밋 고치기 ({})", self.staged.len()) } else { format!("커밋 ({})", self.staged.len()) });
         let commit_box = div()
             .flex()
             .flex_col()
@@ -765,6 +842,7 @@ impl Render for ChangesView {
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(self.title.clone()).child(self.body.clone()))
                     .child(commit_button),
             )
+            .child(self.amend_row(cx))
             .when_some(self.error.clone(), |d, e| d.child(div().truncate().text_xs().text_color(theme::danger()).child(e)));
 
         let left = div()
@@ -816,6 +894,8 @@ impl Render for ChangesView {
                 .when(p.paths.len() > 1, |d| {
                     d.child(div().text_color(theme::text_muted()).child(format!("· {}개 선택됨", p.paths.len())))
                 })
+                .child(div().flex_1())
+                .children(self.picked_lines_actions(cx))
         });
         let empty = self.entries.is_empty();
         let diff_list = uniform_list(
@@ -826,7 +906,8 @@ impl Render for ChangesView {
                     .map(|ix| {
                         let line = &diff.lines[ix];
                         let text = this.selection.text(Doc::Diff, ix as u32, line.text.to_string(), cx);
-                        diff_row_with(ix, line, text)
+                        let row = diff_row_with(ix, line, text);
+                        this.with_line_actions(ix, line, row, cx)
                     })
                     .collect()
             }),
@@ -852,7 +933,8 @@ impl Render for ChangesView {
                         .child("변경 사항이 없습니다"),
                 )
             })
-            .when(!empty && self.images.is_none(), |d| {
+            .when(!empty && self.conflict_doc.is_some(), |d| d.child(self.conflict_view(cx)))
+            .when(!empty && self.images.is_none() && self.conflict_doc.is_none(), |d| {
                 d.child(scrollbar::with_vertical("work-diff-sb", diff_list, scrollbar::base(&self.diff_scroll)))
             })
             .when_some(self.images.as_ref().filter(|_| !empty), |d, sides| d.child(image_view::preview(sides)));
@@ -875,9 +957,9 @@ impl Render for ChangesView {
             .when(self.panel_drag.is_some(), |d| d.cursor(CursorStyle::ResizeLeftRight))
             .when(self.split_drag.is_some(), |d| d.cursor(CursorStyle::ResizeUpDown))
             .flex()
+            .flex_col()
             .size_full()
-            .child(left)
-            .child(divider)
-            .child(right)
+            .children(self.conflict_band(cx))
+            .child(div().flex().flex_1().min_h_0().w_full().child(left).child(divider).child(right))
     }
 }
