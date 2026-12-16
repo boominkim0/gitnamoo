@@ -138,6 +138,7 @@ fn switch(id: &'static str, on: bool, label: &'static str, detail: &'static str,
                 .flex()
                 .flex_col()
                 .gap(px(2.))
+                .flex_1()
                 .min_w_0()
                 .child(div().text_color(theme::text()).child(label))
                 .child(div().text_size(px(12.)).text_color(theme::text_muted()).child(detail)),
@@ -151,7 +152,7 @@ pub fn gravatar_setting(cx: &App) -> impl IntoElement {
         "settings-gravatar",
         avatars::enabled(cx),
         "작성자 사진 가져오기 (gravatar.com)",
-        "끄면 gravatar.com 에 아무 요청도 보내지 않고 이름 첫 글자로 표시합니다.",
+        "끄면 gravatar.com에 아무 요청도 보내지 않고 이름 첫 글자로 표시합니다.",
         avatars::toggle,
     )
 }

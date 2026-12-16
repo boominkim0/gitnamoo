@@ -96,9 +96,9 @@ impl Render for AiSettings {
         let status = match (self.detected.is_some(), choice, effective) {
             (_, Choice::Off, _) => "AI 버튼을 모두 숨깁니다.".to_string(),
             (false, _, _) => "설치된 AI 도구를 찾는 중…".to_string(),
-            (true, _, Some(Provider::Custom)) => "프롬프트를 표준 입력으로 받고 답을 표준 출력으로 내는 명령을 적어 주세요. 저장소 폴더에서 실행됩니다.".to_string(),
+            (true, _, Some(Provider::Custom)) => "프롬프트를 표준 입력으로 받고 답을 표준 출력으로 내는 명령을 적어 주세요. 임시 폴더에서 실행되므로 저장소에는 파일이 생기지 않습니다.".to_string(),
             (true, c, Some(p)) => {
-                let at = self.path_of(p).flatten().map(|path| path.display().to_string()).unwrap_or_else(|| "찾지 못함".into());
+                let at = self.path_of(p).flatten().map(|path| { let s = path.display().to_string(); match crate::dirs::home().map(|h| h.display().to_string()) { Some(h) if s.starts_with(&h) => format!("~{}", &s[h.len()..]), _ => s } }).unwrap_or_else(|| "찾지 못함".into());
                 let auto = if c == Choice::Auto { " (자동으로 골랐습니다)" } else { "" };
                 format!("{}{auto}: {at}", p.label())
             }

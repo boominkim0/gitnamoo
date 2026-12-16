@@ -578,7 +578,7 @@ impl Workspace {
                 .py(px(14.))
                 .border_t_1()
                 .border_color(theme::border())
-                .child(div().w(px(64.)).flex_shrink_0().pt(px(3.)).text_color(theme::text_muted()).child(label))
+                .child(div().w(px(84.)).flex_shrink_0().pt(px(3.)).text_color(theme::text_muted()).child(label))
         };
 
         let mut modes = div().flex().p(px(2.)).gap(px(2.)).rounded(px(8.)).bg(theme::toolbar_bg());
@@ -684,7 +684,7 @@ impl Workspace {
                         .child(
                             div()
                                 .text_color(theme::text_soft())
-                                .child("새 버전은 GitHub 페이지에서 받을 수 있어요. 받은 앱으로 바꿔 넣으면 업데이트됩니다."),
+                                .child("새 버전은 GitHub 페이지에서 받을 수 있습니다. 받은 앱으로 바꿔 넣으면 업데이트됩니다."),
                         )
                         .child(
                             div()
