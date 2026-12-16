@@ -208,13 +208,11 @@ fn find_uncached(name: &str) -> Option<PathBuf> {
         let script = format!("command -v {name}");
         // Login shell first; then interactive, for tools added to PATH in `.zshrc` (nvm etc.).
         for interactive in [false, true] {
-            if let Some(out) = login_shell(&script, interactive) {
-                if let Some(p) = out.lines().rev().map(str::trim).find(|l| l.starts_with('/')) {
-                    let p = PathBuf::from(p);
-                    if p.is_file() {
-                        return Some(p);
-                    }
-                }
+            let out = login_shell(&script, interactive).unwrap_or_default();
+            if let Some(p) = out.lines().rev().map(str::trim).find(|l| l.starts_with('/')).map(PathBuf::from)
+                && p.is_file()
+            {
+                return Some(p);
             }
         }
     }

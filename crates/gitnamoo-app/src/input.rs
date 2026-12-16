@@ -105,6 +105,20 @@ impl TextInput {
         &self.content
     }
 
+    /// Start with `text` already typed (cursor at the end).
+    pub fn with_text(mut self, text: &str) -> Self {
+        self.content = text.to_string().into();
+        self.selected_range = text.len()..text.len();
+        self
+    }
+
+    /// Replace the whole text (cursor at the end).
+    pub fn set_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.reset(window, cx);
+        self.content = text.to_string().into();
+        self.selected_range = text.len()..text.len();
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.focus_handle, cx);
     }

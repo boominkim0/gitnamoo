@@ -55,6 +55,8 @@ pub struct Workspace {
     focus: FocusHandle,
     /// Focus for the settings dialog while it is open (Esc closes it).
     settings: Option<FocusHandle>,
+    /// "AI 도구" row of the settings dialog (made when first opened).
+    ai_settings: Option<Entity<crate::ai_settings::AiSettings>>,
     tabs: Vec<Tab>,
     active: usize,
     tab_scroll: ScrollHandle,
@@ -63,7 +65,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(paths: Vec<PathBuf>, active: usize, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this =
-            Self { focus: cx.focus_handle(), settings: None, tabs: Vec::new(), active: 0, tab_scroll: ScrollHandle::new() };
+            Self { focus: cx.focus_handle(), settings: None, ai_settings: None, tabs: Vec::new(), active: 0, tab_scroll: ScrollHandle::new() };
         // Follow the system's light/dark switch when the theme is "시스템".
         cx.observe_window_appearance(window, |_, window, _| window.refresh()).detach();
         if paths.is_empty() {
@@ -361,6 +363,9 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.settings = Some(focus);
+        if self.ai_settings.is_none() {
+            self.ai_settings = Some(cx.new(crate::ai_settings::AiSettings::new));
+        }
         cx.notify();
     }
 
@@ -462,6 +467,7 @@ impl Workspace {
                     ),
             )
             .child(row("테마").child(modes))
+            .children(self.ai_settings.clone().map(|ai| row("AI 도구").child(div().flex_1().min_w_0().child(ai))))
             .child(
                 row("업데이트").child(
                     div()
