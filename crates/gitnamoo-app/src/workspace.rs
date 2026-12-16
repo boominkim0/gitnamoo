@@ -12,7 +12,7 @@ use crate::picker::{Picked, Picker};
 use crate::code_view::{CodeMode, CodeSpec, CodeView, OpenInTab};
 use gpui::Focusable;
 use crate::view::RepoView;
-use crate::{CloseSettings, CloseTab, NewTab, NextTab, OpenRepo, OpenSettings, PrevTab, icons, recent, theme};
+use crate::{CloseSettings, CloseTab, NewTab, NextTab, OpenRepo, OpenSettings, PrevTab, icons, recent, theme, update_check};
 
 pub const TAB_BAR_H: f32 = 38.0;
 /// Room for the macOS traffic-light buttons (other systems keep their own title bar).
@@ -342,6 +342,7 @@ impl Workspace {
         .child(
             div()
                 .id("settings-button")
+                .relative()
                 .w(px(28.))
                 .h(px(26.))
                 .mr(px(8.))
@@ -355,6 +356,7 @@ impl Workspace {
                 .hover(|s| s.bg(theme::hover()))
                 .tooltip(|_, cx| crate::view::tooltip(if cfg!(target_os = "macos") { "설정 (⌘,)" } else { "설정 (Ctrl+,)" }, cx))
                 .child(gpui::svg().path(icons::SETTINGS).size(px(16.)).text_color(theme::text_soft()))
+                .children(update_check::dot(cx))
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx))),
         )
     }
@@ -468,6 +470,7 @@ impl Workspace {
             )
             .child(row("테마").child(modes))
             .children(self.ai_settings.clone().map(|ai| row("AI 도구").child(div().flex_1().min_w_0().child(ai))))
+            .child(row("사진").child(update_check::gravatar_setting(cx)))
             .child(
                 row("업데이트").child(
                     div()
@@ -476,6 +479,7 @@ impl Workspace {
                         .gap(px(8.))
                         .pt(px(3.))
                         .min_w_0()
+                        .child(update_check::update_settings(cx))
                         .child(
                             div()
                                 .text_color(theme::text_soft())

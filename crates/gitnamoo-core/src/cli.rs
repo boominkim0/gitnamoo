@@ -20,9 +20,10 @@ pub fn no_window(c: &mut Command) -> &mut Command {
     c
 }
 
-fn git(workdir: &Path) -> Command {
+pub(crate) fn git(workdir: &Path) -> Command {
     let mut c = Command::new("git");
     no_window(&mut c);
+    crate::askpass::apply(&mut c);
     c.current_dir(workdir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("LC_ALL", "C")
@@ -454,9 +455,13 @@ pub fn rebase(workdir: &Path, onto: &str) -> Result<()> {
     run(workdir, &["rebase", onto]).map(|_| ())
 }
 
-/// Push a local branch to `origin`, setting upstream if missing.
+/// Push a local branch to its upstream remote (or the only remote, or
+/// `origin`), setting upstream if missing.
 pub fn push_branch(workdir: &Path, branch: &str) -> Result<()> {
-    run(workdir, &["push", "-u", "origin", branch]).map(|_| ())
+    let remote = crate::remote::default_remote(workdir, branch)?;
+    let args = crate::remote::push_args(workdir, branch, &remote, false);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    run(workdir, &args).map(|_| ())
 }
 
 pub fn delete_tag(workdir: &Path, tag: &str) -> Result<()> {
