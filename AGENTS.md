@@ -24,7 +24,6 @@ scripts/bundle-macos.sh                # target/release/gitnamoo.app
 | `guide.rs` | git 오류 → 한국어 안내와 해결 버튼(`Fix`) |
 | `stage_parts.rs`, `conflict.rs` | 변경 구간·줄 단위 준비, amend, 충돌 해결 |
 | `remote.rs`, `progress.rs`, `askpass.rs` | 원격 고르기, 진행률·취소가 있는 네트워크 작업, 로그인 입력창 |
-| `ai.rs`, `ai_prompt.rs` | AI 도구 실행(Claude Code·Codex·Gemini·직접 명령)과 프롬프트 만들기 |
 | `worktree.rs`, `watch.rs`, `scan.rs` | worktree 목록, 바깥 변화 감지, 저장소 찾기 |
 | `history.rs`, `undo.rs`, `rebase_plan.rs` | 커밋 검색·파일 이력·blame·태그·서명·서브모듈, 실행 취소·reflog, 커밋 정리(rebase -i) 계획 |
 
@@ -39,7 +38,6 @@ scripts/bundle-macos.sh                # target/release/gitnamoo.app
 | `changes.rs` + `changes_*.rs` | 작업사항 화면과 그 자식 모듈(줄 준비, amend, 충돌) |
 | `code_view.rs` | 코드 보기(변경·비교·수정 전·후) |
 | `picker.rs` + `bulk_register.rs` | 새 탭 화면, 저장소 일괄 등록 |
-| `ai_*.rs` | AI 버튼과 설정 |
 | `help_content.rs`, `help_view.rs`, `tour_*.rs` | 설명서 데이터·창, 첫 실행 튜토리얼 |
 | `recent.rs`, `dirs.rs` | 설정·세션 저장(`layout.txt` 키=값) |
 | `theme.rs`, `icons.rs`, `input.rs` | 색, 아이콘, 한글 IME 입력칸 |
@@ -51,7 +49,7 @@ scripts/bundle-macos.sh                # target/release/gitnamoo.app
 - **문구**: 버튼은 "~하기" 또는 명사형, 안내는 합니다체. Git 용어는 README 표의 우리말(준비·올리기·받기·최신화·임시저장…)을 씁니다. 이모지는 쓰지 않습니다.
 - **설명서**: 사용자가 보는 기능을 더하거나 바꾸면 `help_content.rs` 항목도 고칩니다. 단축키 표는 키 바인딩에서 자동으로 만들어집니다.
 - **설정 저장**은 `recent::save_layout`(키=값)을 씁니다. 새 설정 파일을 만들지 않습니다.
-- **외부 요청**: gravatar·GitHub 업데이트 확인·AI 도구 호출은 모두 끌 수 있어야 합니다. 새 네트워크 요청을 더하면 설정에 끄는 스위치를 둡니다.
+- **외부 요청**: gravatar·GitHub 업데이트 확인은 모두 끌 수 있어야 합니다. 새 네트워크 요청을 더하면 설정에 끄는 스위치를 둡니다.
 - 커밋 메시지는 영어 한 줄 요약 + 필요하면 본문.
 
 ## 확인 순서

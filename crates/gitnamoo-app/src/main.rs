@@ -11,11 +11,6 @@ macro_rules! sec {
     };
 }
 
-mod ai_changes;
-mod ai_config;
-mod ai_explain;
-mod ai_settings;
-mod ai_summary;
 mod agents_settings;
 mod avatars;
 mod changes;

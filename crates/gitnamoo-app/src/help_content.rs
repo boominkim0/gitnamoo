@@ -91,7 +91,6 @@ pub const SECTIONS: &[Section] = &[
     Section { id: "stash", title: "임시저장" },
     Section { id: "undo", title: "되돌리기·리셋" },
     Section { id: "history", title: "기록 살펴보기" },
-    Section { id: "ai", title: "AI 도우미" },
     Section { id: "repos", title: "저장소 관리" },
     Section { id: "keys", title: "단축키" },
     Section { id: "glossary", title: "Git 용어 사전" },
@@ -129,10 +128,10 @@ pub const ENTRIES: &[Entry] = &[
     },
     Entry {
         paras: &[
-            "오른쪽 위 톱니 버튼에서 테마(시스템·라이트·다크), AI 도구, 작성자 사진, 자동 새로고침을 고르고 지금 버전을 확인합니다.",
+            "오른쪽 위 톱니 버튼에서 테마(시스템·라이트·다크), 작성자 사진, 자동 새로고침을 고르고 지금 버전을 확인합니다.",
             "\"새 버전 알림\"을 켜 두면 하루에 한 번 GitHub에서 최신 버전을 확인합니다. 새 버전이 있으면 톱니 버튼에 점이 찍히고, 설정에 \"새 버전 … 받기\" 버튼이 나옵니다.",
             "새 버전은 설정의 \"GitHub에서 새 버전 받기\"로도 받습니다. 받은 앱으로 바꿔 넣어도 설정과 최근 저장소 목록은 그대로 남습니다.",
-            "작성자 사진(gravatar.com)과 새 버전 알림, AI 도구는 모두 끌 수 있습니다. 끄면 그 곳에 아무 요청도 보내지 않습니다.",
+            "작성자 사진(gravatar.com)과 새 버전 알림은 모두 끌 수 있습니다. 끄면 그 곳에 아무 요청도 보내지 않습니다.",
         ],
         shortcuts: &["gitnamoo::OpenSettings"],
         screen: Some(Screen::Settings),
@@ -497,49 +496,6 @@ pub const ENTRIES: &[Entry] = &[
         ],
         screen: Some(Screen::Commits),
         ..entry("signatures-submodules", "history", "서명·서브모듈·LFS 표시")
-    },
-    // ------------------------------------------------------------------ AI 도우미
-    Entry {
-        paras: &[
-            "컴퓨터에 설치된 AI 코딩 도구(Claude Code, Codex, Gemini CLI)나 직접 적은 명령을 불러 씁니다. API 키는 저장하지 않고, 각 도구에 로그인된 계정을 그대로 씁니다.",
-            "처음 쓸 때는 변경 내용이 고른 AI 도구로 전송된다는 안내가 나오고, 동의해야 이어집니다.",
-        ],
-        steps: &[
-            "설정(톱니 버튼)의 \"AI 도구\"에서 쓸 도구를 고릅니다. 설치된 도구를 찾아 자동으로 고르기도 합니다.",
-            "필요하면 모델 이름을 적습니다. 비우면 도구의 기본 모델을 씁니다.",
-            "\"끄기\"를 고르면 AI 버튼이 모두 숨겨지고 아무것도 보내지 않습니다.",
-        ],
-        shortcuts: &["gitnamoo::OpenSettings"],
-        screen: Some(Screen::Settings),
-        ..entry("ai-settings", "ai", "AI 도구 고르기")
-    },
-    Entry {
-        paras: &[
-            "준비된 변경을 읽고 커밋 메시지 초안을 만들어 메시지 칸에 채웁니다. 확인하고 고친 뒤 커밋합니다.",
-        ],
-        steps: &[
-            "작업사항에서 커밋할 파일을 준비합니다.",
-            "메시지 칸 아래 \"AI로 메시지 쓰기\"를 누릅니다. 쓰는 동안 다시 누르면 취소합니다.",
-            "채워진 메시지를 확인하고 \"커밋\"을 누릅니다.",
-        ],
-        screen: Some(Screen::Changes),
-        ..entry("ai-commit-message", "ai", "AI로 커밋 메시지 쓰기")
-    },
-    Entry {
-        paras: &[
-            "작업사항에서 \"지금 변경 요약\"을 누르면 아직 커밋하지 않은 변경(준비 안 됨 + 준비됨)을 AI가 짧게 정리합니다.",
-            "커밋을 고르고 정보 탭의 \"AI 요약\"을 누르면 그 커밋의 변경을 3~6줄로 요약합니다.",
-        ],
-        screen: Some(Screen::Changes),
-        ..entry("ai-summary", "ai", "변경 내용 요약")
-    },
-    Entry {
-        paras: &[
-            "안내가 준비되지 않은 낯선 Git 오류가 나면 오류 창에 \"AI에게 물어보기\"가 나옵니다. 누르면 오류와 저장소 상태를 AI가 읽고 원인과 해결 방법을 설명합니다.",
-            "설명에 나온 명령은 자동으로 실행하지 않습니다. 내용을 확인하고 터미널에서 직접 실행합니다.",
-        ],
-        screen: Some(Screen::Terminal),
-        ..entry("ai-explain", "ai", "AI로 오류 설명 듣기")
     },
     // ------------------------------------------------------------------ 저장소 관리
     Entry {
@@ -915,7 +871,6 @@ mod tests {
             "임시저장",
             "되돌리기·리셋",
             "기록 살펴보기",
-            "AI 도우미",
             "저장소 관리",
             "단축키",
             "Git 용어 사전",
@@ -926,7 +881,7 @@ mod tests {
         for (_, entries) in &toc {
             assert!(entries.iter().all(|e| e.available));
         }
-        assert!(find("ai-commit-message").is_some());
+        assert!(find("bulk-add-repos").is_some());
         assert!(ENTRIES.iter().filter(|e| !e.available).all(|e| find(e.id).is_none()), "upcoming entries stay hidden");
         assert_eq!(first().id, "open-repo");
     }
@@ -947,8 +902,6 @@ mod tests {
         assert!(search("INDEX.LOCK").iter().any(|e| e.id == "trouble-lock"));
         assert!(search("   ").is_empty());
         assert!(search("없는말쀍").is_empty());
-        // Hidden entries are never found.
-        assert!(search("커밋 메시지 초안").iter().all(|e| e.available));
     }
 
     #[test]

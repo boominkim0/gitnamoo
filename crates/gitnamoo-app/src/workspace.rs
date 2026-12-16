@@ -59,8 +59,6 @@ pub struct Workspace {
     focus: FocusHandle,
     /// Focus for the settings dialog while it is open (Esc closes it).
     settings: Option<FocusHandle>,
-    /// "AI 도구" row of the settings dialog (made when first opened).
-    ai_settings: Option<Entity<crate::ai_settings::AiSettings>>,
     tabs: Vec<Tab>,
     active: usize,
     tab_scroll: ScrollHandle,
@@ -80,7 +78,6 @@ impl Workspace {
         let mut this = Self {
             focus: cx.focus_handle(),
             settings: None,
-            ai_settings: None,
             tabs: Vec::new(),
             active: 0,
             tab_scroll: ScrollHandle::new(),
@@ -470,9 +467,6 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.settings = Some(focus);
-        if self.ai_settings.is_none() {
-            self.ai_settings = Some(cx.new(crate::ai_settings::AiSettings::new));
-        }
         cx.notify();
     }
 
@@ -670,7 +664,6 @@ impl Workspace {
                     .track_scroll(&self.settings_scroll)
                     .pr(px(14.))
                     .child(row("테마").child(modes))
-            .children(self.ai_settings.clone().map(|ai| row("AI 도구").child(div().flex_1().min_w_0().child(ai))))
             .child(row("사진").child(div().flex_1().min_w_0().child(update_check::gravatar_setting(cx))))
             .child(crate::agents_settings::settings_row())
             .child(

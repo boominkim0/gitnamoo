@@ -1,7 +1,5 @@
 //! gitnamoo core: repository reading (gitoxide) and write operations (git CLI).
 
-pub mod ai;
-pub mod ai_prompt;
 pub mod askpass;
 pub mod cli;
 pub mod conflict;
