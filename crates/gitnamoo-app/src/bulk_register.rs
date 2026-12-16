@@ -410,8 +410,8 @@ impl BulkPanel {
                     .child(checkbox(checked, bare))
                     .child(initial_badge(&r.path, 20.))
                     .child(div().flex_shrink_0().child(name(&r.path)))
-                    .when(r.kind == RepoKind::Worktree, |d| d.child(kind_tag("worktree")))
-                    .when(bare, |d| d.child(kind_tag("bare · 열 수 없음")))
+                    .when(r.kind == RepoKind::Worktree, |d| d.child(kind_tag("워크트리")))
+                    .when(bare, |d| d.child(kind_tag("bare 저장소 · 열 수 없음")))
                     .child(div().flex_1().min_w_0().truncate().text_xs().font_family(theme::MONO).text_color(theme::text_muted()).child(tilde(&r.path)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if bare {

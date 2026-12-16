@@ -668,9 +668,10 @@ impl Workspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.settings_scroll)
+                    .pr(px(14.))
                     .child(row("테마").child(modes))
             .children(self.ai_settings.clone().map(|ai| row("AI 도구").child(div().flex_1().min_w_0().child(ai))))
-            .child(row("사진").child(update_check::gravatar_setting(cx)))
+            .child(row("사진").child(div().flex_1().min_w_0().child(update_check::gravatar_setting(cx))))
             .child(crate::agents_settings::settings_row())
             .child(
                 row("업데이트").child(
@@ -679,6 +680,7 @@ impl Workspace {
                         .flex_col()
                         .gap(px(8.))
                         .pt(px(3.))
+                        .flex_1()
                         .min_w_0()
                         .child(update_check::update_settings(cx))
                         .child(
