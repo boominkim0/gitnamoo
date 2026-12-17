@@ -201,6 +201,13 @@ pub struct BlameCommit {
     pub summary: String,
 }
 
+impl BlameCommit {
+    /// Lines changed in the working folder that are not committed yet.
+    pub fn is_uncommitted(&self) -> bool {
+        self.id.is_null()
+    }
+}
+
 /// Who last changed each line of a file.
 #[derive(Clone, Debug, Default)]
 pub struct Blame {
@@ -224,6 +231,13 @@ impl Blame {
 pub fn blame(workdir: &Path, rev: ObjectId, path: &str) -> Result<Blame> {
     let r = rev.to_string();
     let out = run(workdir, &["blame", "--porcelain", &r, "--", path])?;
+    Ok(parse_blame(&out))
+}
+
+/// Blame of the file as it is in the working folder: lines not committed yet
+/// belong to the all-zero commit (see [`BlameCommit::is_uncommitted`]).
+pub fn blame_worktree(workdir: &Path, path: &str) -> Result<Blame> {
+    let out = run(workdir, &["blame", "--porcelain", "--", path])?;
     Ok(parse_blame(&out))
 }
 

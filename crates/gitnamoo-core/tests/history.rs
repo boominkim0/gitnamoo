@@ -80,6 +80,15 @@ fn file_history_follows_renames_and_blame() {
     assert_eq!(b.commit_of(0).unwrap().summary, "init");
     assert_eq!(b.commit_of(1).unwrap().summary, "second line");
     assert!(b.starts_group(1));
+
+    // The working folder's version: an edited line is not committed yet.
+    std::fs::write(dir.join("b.txt"), "one\nTWO\nthree\n").unwrap();
+    let w = history::blame_worktree(&dir, "b.txt").unwrap();
+    assert_eq!(w.lines.len(), 3);
+    assert_eq!(w.commit_of(0).unwrap().summary, "init");
+    assert!(!w.commit_of(0).unwrap().is_uncommitted());
+    assert!(w.commit_of(1).unwrap().is_uncommitted());
+    assert!(w.commit_of(2).unwrap().is_uncommitted());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
