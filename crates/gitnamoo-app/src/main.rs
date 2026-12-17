@@ -15,7 +15,9 @@ mod agents_settings;
 mod avatars;
 mod changes;
 mod code_view;
+mod commit_tab;
 mod dirs;
+mod file_tools;
 mod filetree;
 mod graph_paint;
 mod help_content;
@@ -48,7 +50,7 @@ use gpui_platform::application;
 
 actions!(
     gitnamoo,
-    [SelectPrev, SelectNext, OpenRepo, Refresh, Fetch, Pull, Push, Stash, Quit, NewTab, CloseTab, NextTab, PrevTab, ShowChanges, ShowCommits, ToggleSidebar, CopyText, ToggleGravatar, ToggleTerminal, OpenSettings, CloseSettings]
+    [SelectPrev, SelectNext, OpenRepo, Refresh, Fetch, Pull, Push, Stash, Quit, NewTab, CloseTab, NextTab, PrevTab, ShowChanges, ShowCommits, ToggleSidebar, CopyText, ToggleGravatar, ToggleTerminal, OpenSettings, CloseSettings, SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9]
 );
 
 fn main() {
@@ -95,7 +97,17 @@ fn main() {
         cx.bind_keys(tour_view::key_bindings());
         cx.bind_keys(view::history_search::key_bindings());
         cx.bind_keys([
-            KeyBinding::new(sec!("1"), ShowChanges, None),
+            // 작업사항 (⌘1~⌘9 go to tabs).
+            KeyBinding::new(sec!("shift-c"), ShowChanges, None),
+            KeyBinding::new(sec!("1"), SelectTab1, None),
+            KeyBinding::new(sec!("2"), SelectTab2, None),
+            KeyBinding::new(sec!("3"), SelectTab3, None),
+            KeyBinding::new(sec!("4"), SelectTab4, None),
+            KeyBinding::new(sec!("5"), SelectTab5, None),
+            KeyBinding::new(sec!("6"), SelectTab6, None),
+            KeyBinding::new(sec!("7"), SelectTab7, None),
+            KeyBinding::new(sec!("8"), SelectTab8, None),
+            KeyBinding::new(sec!("9"), SelectTab9, None),
             KeyBinding::new(sec!(","), OpenSettings, None),
             KeyBinding::new("escape", CloseSettings, Some("Settings")),
             // Esc that no view inside used (e.g. the notice list is open).
@@ -106,7 +118,7 @@ fn main() {
             KeyBinding::new(sec!("j"), ToggleTerminal, None),
             KeyBinding::new(sec!("c"), CopyText, Some("RepoView")),
             KeyBinding::new(sec!("c"), CopyText, Some("Picker")),
-            KeyBinding::new(sec!("2"), ShowCommits, None),
+            KeyBinding::new(sec!("c"), CopyText, Some("CommitTab")),
             KeyBinding::new("up", SelectPrev, Some("RepoView")),
             KeyBinding::new("down", SelectNext, Some("RepoView")),
             KeyBinding::new(sec!("o"), OpenRepo, None),

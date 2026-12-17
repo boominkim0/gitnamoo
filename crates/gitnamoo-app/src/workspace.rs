@@ -9,7 +9,8 @@ use gpui::{
 };
 
 use crate::picker::{Picked, PickedMany, Picker};
-use crate::code_view::{CodeMode, CodeSpec, CodeView, OpenInTab};
+use crate::code_view::{CodeMode, CodeSpec, CodeView, GoToCommit, OpenInTab};
+use crate::commit_tab::{CommitTab, OpenCommit};
 use gpui::Focusable;
 use crate::view::{OpenRepoTab, RepoView};
 use crate::help_content::Screen;
@@ -17,17 +18,24 @@ use crate::help_view::{HelpEvent, HelpView, ShowHelp, StartTour};
 use crate::tour_view::{TourEvent, TourView};
 use crate::{tour_steps, tour_view};
 use crate::{CloseSettings, CloseTab, NewTab, NextTab, OpenRepo, OpenSettings, PrevTab, icons, recent, theme, update_check};
+use crate::{SelectTab1, SelectTab2, SelectTab3, SelectTab4, SelectTab5, SelectTab6, SelectTab7, SelectTab8, SelectTab9};
 
 pub const TAB_BAR_H: f32 = 38.0;
+/// Height of a repository tab's toolbar (see `RepoView::render_toolbar`).
+const REPO_TOOLBAR_H: f32 = 44.0;
+/// Space between the toasts and the window's edges.
+const TOAST_MARGIN: f32 = 12.0;
 /// Room for the macOS traffic-light buttons (other systems keep their own title bar).
 const TRAFFIC_LIGHTS_W: f32 = if cfg!(target_os = "macos") { 78.0 } else { 8.0 };
 
 #[allow(dead_code)] // Subscriptions are held only to keep them alive.
 enum Tab {
     Picker(Entity<Picker>, (Subscription, Subscription)),
-    Repo(Entity<RepoView>, (Subscription, Subscription, Subscription)),
-    /// A single file opened from the commit inspector.
-    Code(Entity<CodeView>),
+    Repo(Entity<RepoView>, (Subscription, Subscription, Subscription, Subscription)),
+    /// A single file opened from the commit inspector or 작업사항.
+    Code(Entity<CodeView>, (Subscription, Subscription, Subscription)),
+    /// One commit opened from 파일 이력 ("커밋 정보 보기").
+    Commit(Entity<CommitTab>, Subscription),
 }
 
 /// Payload while a tab is being dragged; also renders the drag preview.
@@ -104,13 +112,48 @@ impl Workspace {
 
     /// Open a file view as its own tab (replacing a lone empty new-tab screen).
     pub fn open_code(&mut self, spec: CodeSpec, mode: CodeMode, window: &mut Window, cx: &mut Context<Self>) {
-        let code = cx.new(|cx| CodeView::new(true, cx).with_spec(spec, mode, cx));
+        let tab = self.make_code_tab(spec, mode, window, cx);
         if self.tabs.len() == 1 && matches!(self.tabs[0], Tab::Picker(..)) {
-            self.tabs[0] = Tab::Code(code);
+            self.tabs[0] = tab;
         } else {
-            self.tabs.push(Tab::Code(code));
+            self.tabs.push(tab);
         }
         self.activate(self.tabs.len() - 1, window, cx);
+    }
+
+    /// A code tab. Its 파일 이력 can open further tabs, and "커밋 목록에서 보기"
+    /// goes to the repository's tab.
+    fn make_code_tab(&mut self, spec: CodeSpec, mode: CodeMode, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+        let code = cx.new(|cx| CodeView::new(true, cx).with_file_tools().with_spec(spec, mode, cx));
+        let open = cx.subscribe_in(&code, window, |this, _, ev: &OpenInTab, window, cx| {
+            this.open_code(ev.0.clone(), ev.1, window, cx);
+        });
+        let go = cx.subscribe_in(&code, window, |this, _, ev: &GoToCommit, window, cx| {
+            let Some(ix) = this.repo_tab_of(&ev.0, cx) else { return };
+            this.activate(ix, window, cx);
+            if let Tab::Repo(v, _) = &this.tabs[ix] {
+                let id = ev.1;
+                v.update(cx, |v, cx| v.show_commit_in_list(id, cx));
+            }
+        });
+        let commit = cx.subscribe_in(&code, window, |this, _, ev: &OpenCommit, window, cx| {
+            this.open_commit(ev.0.clone(), ev.1, window, cx);
+        });
+        Tab::Code(code, (open, go, commit))
+    }
+
+    /// "커밋 정보 보기": the commit in a new tab after the current one.
+    fn open_commit(&mut self, workdir: PathBuf, id: gitnamoo_core::ObjectId, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| CommitTab::new(workdir, id, cx));
+        // Its code view's "새 탭에서 보기".
+        let open = cx.subscribe_in(&view, window, |this, _, ev: &OpenInTab, window, cx| {
+            this.open_code(ev.0.clone(), ev.1, window, cx);
+        });
+        // Re-render the tab title when the commit has loaded.
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        let at = (self.active + 1).min(self.tabs.len());
+        self.tabs.insert(at, Tab::Commit(view, open));
+        self.activate(at, window, cx);
     }
 
     fn make_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Tab {
@@ -167,9 +210,9 @@ impl Workspace {
         // "새 탭에서 보기": open the file next to the repository's tab.
         let open = cx.subscribe_in(&view, window, |this, view, ev: &OpenInTab, window, cx| {
             let (spec, mode) = (ev.0.clone(), ev.1);
-            let code = cx.new(|cx| CodeView::new(true, cx).with_spec(spec, mode, cx));
+            let tab = this.make_code_tab(spec, mode, window, cx);
             let at = this.tabs.iter().position(|t| matches!(t, Tab::Repo(v, _) if v == view)).map_or(this.tabs.len(), |i| i + 1);
-            this.tabs.insert(at, Tab::Code(code));
+            this.tabs.insert(at, tab);
             this.activate(at, window, cx);
         });
         // A worktree clicked in the sidebar: its own tab next to this one.
@@ -177,7 +220,10 @@ impl Workspace {
             let at = this.tabs.iter().position(|t| matches!(t, Tab::Repo(v, _) if v == view)).map_or(this.tabs.len(), |i| i + 1);
             this.open_repo_tab(ev.0.clone(), at, window, cx);
         });
-        Tab::Repo(view, (sub, open, open_repo))
+        let commit = cx.subscribe_in(&view, window, |this, _, ev: &OpenCommit, window, cx| {
+            this.open_commit(ev.0.clone(), ev.1, window, cx);
+        });
+        Tab::Repo(view, (sub, open, open_repo, commit))
     }
 
     /// Index of the open repository tab for `path`, comparing real paths.
@@ -226,7 +272,11 @@ impl Workspace {
                 let v = v.clone();
                 v.update(cx, |v, cx| v.focus(window, cx));
             }
-            Tab::Code(v) => {
+            Tab::Code(v, _) => {
+                let focus = v.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }
+            Tab::Commit(v, _) => {
                 let focus = v.read(cx).focus_handle(cx);
                 window.focus(&focus, cx);
             }
@@ -252,7 +302,8 @@ impl Workspace {
         match &self.tabs[ix] {
             Tab::Picker(..) => "새 탭".into(),
             Tab::Repo(v, _) => v.read(cx).tab_title(),
-            Tab::Code(v) => v.read(cx).spec().map(|s| s.title()).unwrap_or_else(|| "코드".into()),
+            Tab::Code(v, _) => v.read(cx).spec().map(|s| s.title()).unwrap_or_else(|| "코드".into()),
+            Tab::Commit(v, _) => v.read(cx).title(),
         }
     }
 
@@ -296,6 +347,15 @@ impl Workspace {
 
     fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
         self.activate((self.active + 1) % self.tabs.len(), window, cx);
+    }
+
+    /// ⌘1~⌘8: that tab (or the last one); ⌘9: the last tab, as in browsers.
+    fn select_tab(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.tabs.len().saturating_sub(1);
+        let ix = if n >= 9 { last } else { (n - 1).min(last) };
+        if ix != self.active {
+            self.activate(ix, window, cx);
+        }
     }
 
     fn prev_tab(&mut self, _: &PrevTab, window: &mut Window, cx: &mut Context<Self>) {
@@ -849,7 +909,8 @@ impl Render for Workspace {
         let body: AnyElement = match &self.tabs[self.active] {
             Tab::Picker(p, _) => p.clone().into_any_element(),
             Tab::Repo(v, _) => v.clone().into_any_element(),
-            Tab::Code(v) => v.clone().into_any_element(),
+            Tab::Code(v, _) => v.clone().into_any_element(),
+            Tab::Commit(v, _) => v.clone().into_any_element(),
         };
         div()
             .key_context("Workspace")
@@ -857,6 +918,15 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(|this, _: &SelectTab1, w, cx| this.select_tab(1, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab2, w, cx| this.select_tab(2, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab3, w, cx| this.select_tab(3, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab4, w, cx| this.select_tab(4, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab5, w, cx| this.select_tab(5, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab6, w, cx| this.select_tab(6, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab7, w, cx| this.select_tab(7, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab8, w, cx| this.select_tab(8, w, cx)))
+            .on_action(cx.listener(|this, _: &SelectTab9, w, cx| this.select_tab(9, w, cx)))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::open_repo))
             .on_action(cx.listener(Self::open_settings))
@@ -886,12 +956,14 @@ impl Workspace {
             _ => Vec::new(),
         };
         items.extend(crate::notices::toasts(cx).iter().map(crate::notices::render_toast));
+        // Top-right corner of the content, under the tab bar and (in a repository
+        // tab) its toolbar, so no button is covered.
+        let toolbar = if matches!(self.tabs[self.active], Tab::Repo(..)) { REPO_TOOLBAR_H } else { 0. };
         gpui::deferred(
             div()
                 .absolute()
-                .top(px(2.))
-                // Settings (28 + 8 margin) and the bell (28) sit at the right end.
-                .right(px(8. + 28. + 28. + 6.))
+                .top(px(TAB_BAR_H + toolbar + TOAST_MARGIN))
+                .right(px(TOAST_MARGIN + 4.))
                 .flex()
                 .flex_col()
                 .items_end()

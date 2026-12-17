@@ -99,6 +99,19 @@ impl RepoView {
         if self.close_top_dialog(window, cx) || self.close_branch_search_if_focused(window, cx) {
             return;
         }
+        // 작업사항: Esc closes its 파일 이력 / 줄마다 작성자.
+        if self.mode == Mode::Changes && self.changes_view.update(cx, |c, cx| c.close_file_tool(cx)) {
+            return;
+        }
+        // Then the commit search or 커밋 정리 over it, then the 작업사항 panel itself.
+        if self.mode == Mode::Changes {
+            if self.hx.rebase.take().is_none() && self.hx.search.take().is_none() {
+                self.close_changes(cx);
+            }
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
         let closed_panel = self.hx.tag_prompt.take().is_some() || self.hx.rebase.take().is_some() || self.hx.panel.take().is_some();
         if !closed_panel && self.hx.search.take().is_some() {
             if let Some(ix) = self.selected {

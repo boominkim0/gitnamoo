@@ -26,7 +26,7 @@ use crate::recent;
 use crate::avatars;
 use crate::icons;
 use crate::changes::{ChangesEvent, ChangesView, small_button};
-use crate::code_view::{CodeSpec, CodeView, OpenInTab};
+use crate::code_view::{CodeSpec, CodeView, OpenInTab, ShowFileTool};
 use crate::filetree::{self, Row, RowKind};
 use crate::scrollbar;
 use crate::selection::{Doc, SelectHost, Selection};
@@ -47,6 +47,8 @@ mod history_panels;
 mod history_extras;
 #[path = "history_rebase.rs"]
 mod history_rebase;
+#[path = "work_row.rs"]
+mod work_row;
 
 use history_extras::UndoPlan;
 use history_search::HistoryState;
@@ -64,10 +66,10 @@ struct Loaded {
     stashes: Vec<StashEntry>,
 }
 
-/// Widths (px) of the commit list columns; the description column takes the rest.
-
 /// Selection document of the branch name in the toolbar.
 const HEADER_DOC: Doc = Doc::Info(5000);
+
+/// Widths (px) of the commit list columns; the description column takes the rest.
 #[derive(Clone, Copy)]
 struct Columns {
     /// `None` = fit the graph (capped) until the user drags it.
@@ -96,6 +98,8 @@ enum InspectorTab {
 enum Drag {
     Column { col: Col, start_x: f32, start_w: f32 },
     Inspector { start_y: f32, start_h: f32 },
+    /// Top edge of the 작업사항 panel under the commit list.
+    Changes { start_y: f32, start_h: f32 },
     CodeFiles { start_x: f32, start_w: f32 },
     Sidebar { start_x: f32, start_w: f32 },
     /// Left edge of the terminal panel: dragging left widens it.
@@ -190,6 +194,7 @@ struct Problem {
 /// What the main area shows.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
+    /// The commit list with 작업사항 open under it (its top row is picked).
     Changes,
     Commits,
     /// Index into `stashes`.
@@ -214,6 +219,10 @@ pub struct RepoView {
     mode: Mode,
     cols: Columns,
     inspector_h: f32,
+    /// Height of the 작업사항 panel under the commit list.
+    changes_h: f32,
+    /// "크게 보기": 작업사항 covers the commit list.
+    changes_full: bool,
     inspector_tab: InspectorTab,
     /// Collapsed sidebar sections ("local", "remote", "tag", "stash").
     collapsed: HashSet<String>,
@@ -271,8 +280,14 @@ impl RepoView {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let changes_view = cx.new(|cx| ChangesView::new(window, cx));
-        let code_view = cx.new(|cx| CodeView::new(false, cx));
+        let code_view = cx.new(|cx| CodeView::new(false, cx).with_file_tools());
         let subscriptions = vec![
+            // "파일 이력" / "줄마다 작성자" next to the path: shown in the 코드 tab.
+            cx.subscribe(&code_view, |this, _, ev: &ShowFileTool, cx| match ev {
+                ShowFileTool::History(path) => this.open_file_history(path.clone(), cx),
+                ShowFileTool::Blame(path, Some(rev)) => this.open_blame(path.clone(), *rev, cx),
+                ShowFileTool::Blame(_, None) => {}
+            }),
             // "새 탭에서 보기" in the code viewer: the workspace opens the tab.
             cx.subscribe(&code_view, |_, _, ev: &OpenInTab, cx| cx.emit(OpenInTab(ev.0.clone(), ev.1))),
             cx.subscribe(&changes_view, |this, _, ev: &ChangesEvent, cx| match ev {
@@ -283,6 +298,9 @@ impl RepoView {
                 ChangesEvent::Problem { op, log } => {
                     this.report(op, log.clone(), cx);
                 }
+                ChangesEvent::GoToCommit(id) => this.go_to_commit(*id, cx),
+                ChangesEvent::OpenCommit(id) => this.open_commit_tab(*id, cx),
+                ChangesEvent::OpenInTab(spec, mode) => cx.emit(OpenInTab(spec.clone(), *mode)),
                 ChangesEvent::Committed => {
                     this.message = Some("커밋 완료".into());
                     this.offer_commit_undo(cx);
@@ -323,7 +341,7 @@ impl RepoView {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.mode == Mode::Commits {
+                    if matches!(this.mode, Mode::Commits | Mode::Changes) {
                         cx.notify();
                     }
                 });
@@ -337,6 +355,8 @@ impl RepoView {
             focus,
             cols,
             inspector_h: num("inspector_h", 320.0),
+            changes_h: num("changes_h", work_row::CHANGES_H),
+            changes_full: layout.get("changes_full").is_some_and(|v| v == "1"),
             inspector_tab,
             collapsed,
             drag: None,
@@ -537,6 +557,9 @@ impl RepoView {
     /// Load message, changed files and first diff of a commit into the detail pane.
     fn show_commit(&mut self, id: ObjectId, cx: &mut Context<Self>) {
         self.selection.clear();
+        if self.detail.as_ref().is_some_and(|d| d.id != id) {
+            self.close_file_tool();
+        }
         let Some(repo) = &self.repo else { return };
         self.generation += 1;
         let generation = self.generation;
@@ -584,6 +607,7 @@ impl RepoView {
             commit: detail.id,
             parent: detail.parents.first().copied(),
             file,
+            work: None,
         };
         self.code_view.update(cx, |v, cx| v.set_spec(Some(spec), cx));
         cx.notify();
@@ -823,13 +847,24 @@ impl RepoView {
         if self.mode != Mode::Commits || self.step_filtered(false, cx) {
             return;
         }
+        // Up from the first commit: the 작업사항 row above it.
+        if self.selected == Some(0) && self.multi.is_empty() {
+            self.open_changes(cx);
+            return;
+        }
         if let Some(ix) = self.selected.filter(|i| *i > 0) {
             self.select(ix - 1, cx);
             self.commit_scroll.scroll_to_item(ix - 1, ScrollStrategy::Top);
         }
     }
 
-    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        // Down from the 작업사항 row (not from inside the panel): the first commit.
+        if self.mode == Mode::Changes && self.hx.search.is_none() && self.focus.is_focused(window) {
+            self.select(0, cx);
+            self.commit_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            return;
+        }
         if self.mode != Mode::Commits || self.step_filtered(true, cx) {
             return;
         }
@@ -860,10 +895,8 @@ impl RepoView {
     }
 
     fn show_changes(&mut self, _: &ShowChanges, window: &mut Window, cx: &mut Context<Self>) {
-        self.mode = Mode::Changes;
-        self.changes_view.update(cx, |c, cx| c.refresh(cx));
+        self.open_changes(cx);
         window.focus(&self.focus, cx);
-        cx.notify();
     }
 
     /// Switch to a screen for the manual ("이 화면 열기") or a tour step.
@@ -1135,11 +1168,11 @@ impl RepoView {
 
     /// Esc: close the dialog on top, if any. Returns false when none is open.
     pub(super) fn close_top_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.problem.take().is_some() {
-        } else if self.name_prompt.take().is_some() {
-        } else if self.hx.tag_prompt.take().is_some() {
-        } else if self.close_remote_dialog() {
-        } else {
+        let closed = self.problem.take().is_some()
+            || self.name_prompt.take().is_some()
+            || self.hx.tag_prompt.take().is_some()
+            || self.close_remote_dialog();
+        if !closed {
             return false;
         }
         window.focus(&self.focus, cx);
@@ -1222,46 +1255,7 @@ impl RepoView {
                     .child(icon(icons::SIDEBAR, if self.sidebar_visible { theme::accent() } else { theme::text() }))
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_sidebar(&ToggleSidebar, w, cx))),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .pr_3()
-                    .mr_2()
-                    .border_r_1()
-                    .border_color(theme::border())
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .p(px(2.))
-                            .rounded_md()
-                            .bg(theme::sidebar_bg())
-                            .border_1()
-                            .border_color(theme::border())
-                            .child(mode_tab(
-                                "mode-changes",
-                                icons::CHANGES,
-                                "작업사항",
-                                (self.changes > 0).then_some(self.changes),
-                                self.mode == Mode::Changes,
-                                if cfg!(target_os = "macos") { "작업사항 (⌘1)" } else { "작업사항 (Ctrl+1)" },
-                                cx.listener(|this, _, w, cx| this.show_changes(&ShowChanges, w, cx)),
-                            ))
-                            .child(mode_tab(
-                                "mode-commits",
-                                icons::COMMITS,
-                                "커밋들",
-                                None,
-                                self.mode == Mode::Commits,
-                                if cfg!(target_os = "macos") { "커밋들 (⌘2)" } else { "커밋들 (Ctrl+2)" },
-                                cx.listener(|this, _, w, cx| this.show_commits(&ShowCommits, w, cx)),
-                            ))
-                            .child(tour_view::anchor("nav")),
-                    ),
-            )
+            .child(div().w_px().h(px(20.)).mx_2().flex_shrink_0().bg(theme::border()))
             .child(
                 div()
                     .relative()
@@ -1334,6 +1328,8 @@ impl RepoView {
             ("date", self.cols.date.to_string()),
             ("sha", self.cols.sha.to_string()),
             ("inspector_h", self.inspector_h.to_string()),
+            ("changes_h", self.changes_h.to_string()),
+            ("changes_full", if self.changes_full { "1" } else { "0" }.to_string()),
             ("inspector_tab", if self.inspector_tab == InspectorTab::Code { "code" } else { "info" }.to_string()),
             ("collapsed", collapsed.join(",")),
             ("code_files", self.code_files_w.to_string()),
@@ -1872,6 +1868,10 @@ impl RepoView {
             Drag::Inspector { start_y, start_h } => {
                 let max = f32::from(window.viewport_size().height) - 200.0;
                 self.inspector_h = (start_h + (start_y - y)).clamp(MIN_INSPECTOR_H, max.max(MIN_INSPECTOR_H));
+            }
+            Drag::Changes { start_y, start_h } => {
+                let max = f32::from(window.viewport_size().height) - 160.0;
+                self.changes_h = (start_h + (start_y - y)).clamp(260.0, max.max(260.0));
             }
             Drag::Terminal { start_x, start_w } => {
                 let max = (f32::from(window.viewport_size().width) - 400.0).max(280.0);
@@ -2647,7 +2647,6 @@ impl RepoView {
             .text_xs()
             .text_color(theme::text_muted())
             .child(div().flex_1().child(format!("파일 {}개", self.files.len())))
-            .children(self.render_file_tools(cx))
             .child(filetree::toggle("fv-code", cx));
 
         let left = div()
@@ -2669,6 +2668,7 @@ impl RepoView {
         );
 
         let right = div().flex().flex_col().flex_1().min_w_0().h_full().child(self.code_view.clone());
+        let right = self.file_tool_view().unwrap_or_else(|| right.into_any_element());
 
         div().flex().size_full().child(left).child(divider).child(right)
     }
@@ -2676,7 +2676,7 @@ impl RepoView {
 
 /// Author avatar: the Gravatar photo when available, otherwise the name's
 /// first letter on a colour derived from the name.
-fn avatar(name: &str, email: &str, size: f32, cx: &App) -> AnyElement {
+pub(crate) fn avatar(name: &str, email: &str, size: f32, cx: &App) -> AnyElement {
     if let Some(path) = avatars::photo(email, cx) {
         return img(path).flex_shrink_0().size(px(size)).rounded_full().into_any_element();
     }
@@ -2894,53 +2894,6 @@ fn stash_title(message: &str) -> String {
         Some((prefix, rest)) if prefix.starts_with("On ") || prefix.starts_with("WIP on ") => rest.to_string(),
         _ => message.to_string(),
     }
-}
-
-/// One side of the 작업사항 / 커밋들 switch in the toolbar.
-#[allow(clippy::too_many_arguments)]
-fn mode_tab(
-    id: &'static str,
-    icon_path: &'static str,
-    label: &'static str,
-    badge: Option<usize>,
-    active: bool,
-    tip: &'static str,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id)
-        .h(px(26.))
-        .px_2p5()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .rounded(px(5.))
-        .text_sm()
-        .cursor_pointer()
-        .when(active, |d| d.bg(theme::selection()).font_weight(FontWeight::MEDIUM).text_color(theme::text()))
-        .when(!active, |d| d.text_color(theme::text_soft()).hover(|s| s.bg(theme::hover())))
-        .tooltip(move |_, cx| tooltip(tip, cx))
-        .child(icon(icon_path, if active { theme::accent() } else { theme::text_soft() }))
-        .child(div().whitespace_nowrap().child(label))
-        .when_some(badge, |d, n| {
-            d.child(
-                div()
-                    .flex_shrink_0()
-                    .h(px(18.))
-                    .min_w(px(18.))
-                    .px(px(6.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::on_accent())
-                    .bg(theme::accent())
-                    .child(n.to_string()),
-            )
-        })
-        .on_click(on_click)
 }
 
 /// A pane splitter: a hairline (or nothing, when the pane already has a border)
@@ -3174,9 +3127,15 @@ impl Render for RepoView {
         self.flush_notices(cx);
         let main = div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(tour_view::anchor("main"));
         let main = match self.mode {
-            Mode::Changes => main.child(self.changes_view.clone()),
+            Mode::Changes if self.changes_full => main.child(self.render_changes_panel(cx)),
+            Mode::Changes => main
+                .children(self.render_search_bar(cx))
+                .child(self.render_work_row(cx))
+                .child(self.render_commits(cx))
+                .child(self.render_changes_panel(cx)),
             Mode::Commits => main
                 .children(self.render_search_bar(cx))
+                .child(self.render_work_row(cx))
                 .child(self.render_commits(cx))
                 .when(self.history.is_some() && self.inspector_open, |d| {
                     if self.multi.len() > 1 {
@@ -3220,7 +3179,7 @@ impl Render for RepoView {
             .when(matches!(self.drag, Some(Drag::Column { .. } | Drag::CodeFiles { .. } | Drag::Sidebar { .. } | Drag::Terminal { .. })), |d| {
                 d.cursor(CursorStyle::ResizeLeftRight)
             })
-            .when(matches!(self.drag, Some(Drag::Inspector { .. })), |d| d.cursor(CursorStyle::ResizeUpDown))
+            .when(matches!(self.drag, Some(Drag::Inspector { .. } | Drag::Changes { .. })), |d| d.cursor(CursorStyle::ResizeUpDown))
             .flex()
             .flex_col()
             .size_full()
@@ -3274,7 +3233,6 @@ impl Render for RepoView {
             .children(self.render_context_menu(cx))
             .children(self.render_name_prompt(cx))
             .children(self.render_remote_overlays(cx))
-            .children(self.render_history_panel(cx))
             .children(self.render_rebase_panel(cx))
             .children(self.render_tag_prompt(cx))
             .children(self.render_problem(cx))
@@ -3282,6 +3240,7 @@ impl Render for RepoView {
 }
 
 impl gpui::EventEmitter<OpenInTab> for RepoView {}
+impl gpui::EventEmitter<crate::commit_tab::OpenCommit> for RepoView {}
 
 impl SelectHost for RepoView {
     fn selection(&mut self) -> &mut Selection {

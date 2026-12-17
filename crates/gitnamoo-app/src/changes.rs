@@ -35,6 +35,8 @@ mod amend;
 mod conflicts;
 #[path = "changes_lines.rs"]
 mod lines;
+#[path = "changes_tools.rs"]
+mod tools;
 
 pub enum ChangesEvent {
     /// Number of changed paths after a status refresh.
@@ -46,6 +48,12 @@ pub enum ChangesEvent {
     HistoryChanged(SharedString),
     /// An operation failed: show the guidance panel.
     Problem { op: &'static str, log: String },
+    /// "커밋 목록에서 보기" in 파일 이력 / 줄마다 작성자.
+    GoToCommit(gitnamoo_core::ObjectId),
+    /// "커밋 정보 보기": open the commit in a tab of its own.
+    OpenCommit(gitnamoo_core::ObjectId),
+    /// "새 탭에서 보기".
+    OpenInTab(crate::code_view::CodeSpec, crate::code_view::CodeMode),
 }
 
 /// Selected files in one list. `primary` is the file whose diff is shown.
@@ -118,6 +126,12 @@ pub struct ChangesView {
     conflicts: conflict::State,
     /// Conflict regions of the picked conflicted file, shown instead of a diff.
     conflict_doc: Option<conflicts::ConflictDoc>,
+    /// 비교 / 수정 전 / 수정 후 of the picked file (변경 is drawn here).
+    code: Entity<crate::code_view::CodeView>,
+    /// The picked file as a code spec, while one is picked.
+    code_spec: Option<crate::code_view::CodeSpec>,
+    /// 파일 이력 or 줄마다 작성자, shown in place of the diff.
+    file_tool: Option<crate::file_tools::FileTool>,
 }
 
 impl EventEmitter<ChangesEvent> for ChangesView {}
@@ -140,7 +154,11 @@ impl ChangesView {
         let subscriptions = vec![cx.subscribe_in(&title, window, move |_, _, _: &EnterPressed, window, cx| {
             body_for_enter.update(cx, |b, cx| b.focus(window, cx));
         })];
+        let code = Self::new_code_view(cx);
         Self {
+            code,
+            code_spec: None,
+            file_tool: None,
             workdir: None,
             entries: Arc::from([]),
             unstaged: Arc::from([]),
@@ -190,6 +208,7 @@ impl ChangesView {
     pub fn set_workdir(&mut self, workdir: PathBuf, cx: &mut Context<Self>) {
         if self.workdir.as_ref() != Some(&workdir) {
             self.pick = None;
+            self.clear_code(cx);
             self.collapsed.clear();
             self.set_diff(FileDiff::default());
         }
@@ -274,7 +293,10 @@ impl ChangesView {
                 self.pick = Some(Pick::single(staged, path.clone()));
                 self.load_diff(staged, path, cx);
             }
-            None => self.set_diff(FileDiff::default()),
+            None => {
+                self.set_diff(FileDiff::default());
+                self.clear_code(cx);
+            }
         }
         cx.notify();
     }
@@ -378,6 +400,7 @@ impl ChangesView {
 
     fn load_diff(&mut self, staged: bool, path: String, cx: &mut Context<Self>) {
         let Some(workdir) = self.workdir.clone() else { return };
+        self.sync_code(staged, &path, cx);
         let untracked = !staged && self.entry(false, &path).is_some_and(|e| e.unstaged == Some(cli::ChangeKind::Untracked));
         let unmerged = !staged && self.entry(false, &path).is_some_and(|e| e.unstaged == Some(cli::ChangeKind::Unmerged));
         self.generation += 1;
@@ -1025,7 +1048,12 @@ impl Render for ChangesView {
         );
 
         let diff = self.diff.clone();
-        let header = self.pick.as_ref().map(|p| {
+        let showing_code = self.showing_code(cx);
+        let tool = self.render_file_tool();
+        // This screen's own diff (변경), conflict or image view.
+        let plain = !self.entries.is_empty() && self.file_tool.is_none() && !showing_code;
+        // A file tool has its own title bar with a close button.
+        let header = self.pick.as_ref().filter(|_| tool.is_none()).map(|p| {
             div()
                 .flex()
                 .flex_shrink_0()
@@ -1037,14 +1065,23 @@ impl Render for ChangesView {
                 .border_color(theme::border())
                 .bg(theme::sidebar_bg())
                 .text_xs()
-                .child(div().font_weight(FontWeight::MEDIUM).truncate().child(p.primary.clone()))
-                .child(div().text_color(theme::text_muted()).child(if p.staged { "준비됨" } else { "작업 폴더" }))
+                .children(self.header_modes(cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(p.primary.clone()))
+                        .child(div().flex_shrink_0().text_color(theme::text_muted()).child(crate::code_view::work_label(p.staged)))
+                        .when(p.paths.len() > 1, |d| {
+                            d.child(div().flex_shrink_0().text_color(theme::text_muted()).child(format!("· {}개 선택됨", p.paths.len())))
+                        }),
+                )
                 .when(gitnamoo_core::history::diff_is_lfs_pointer(&diff), |d| d.child(crate::code_view::lfs_badge()))
-                .when(p.paths.len() > 1, |d| {
-                    d.child(div().text_color(theme::text_muted()).child(format!("· {}개 선택됨", p.paths.len())))
-                })
-                .child(div().flex_1())
-                .children(self.picked_lines_actions(cx))
+                .when(!showing_code, |d| d.children(self.picked_lines_actions(cx)))
+                .children(self.header_tools(cx))
         });
         let empty = self.entries.is_empty();
         // The longest line sets how far the diff scrolls sideways.
@@ -1079,6 +1116,10 @@ impl Render for ChangesView {
             .min_w_0()
             .h_full()
             .children(header)
+            .when_some(tool, |d, tool| d.child(tool))
+            .when(self.file_tool.is_none() && !empty && showing_code, |d| {
+                d.child(div().flex().flex_col().flex_1().min_h_0().child(self.code.clone()))
+            })
             .when(empty, |d| {
                 d.child(
                     div()
@@ -1090,15 +1131,15 @@ impl Render for ChangesView {
                         .child("변경 사항이 없습니다"),
                 )
             })
-            .when(!empty && self.conflict_doc.is_some(), |d| d.child(self.conflict_view(cx)))
-            .when(!empty && self.images.is_none() && self.conflict_doc.is_none(), |d| {
+            .when(plain && self.conflict_doc.is_some(), |d| d.child(self.conflict_view(cx)))
+            .when(plain && self.images.is_none() && self.conflict_doc.is_none(), |d| {
                 let handle = scrollbar::base(&self.diff_scroll);
                 d.child(
                     scrollbar::with_vertical("work-diff-sb", diff_list, handle.clone())
                         .child(scrollbar::Scrollbar::horizontal("work-diff-hsb", handle)),
                 )
             })
-            .when_some(self.images.as_ref().filter(|_| !empty), |d, sides| d.child(image_view::preview(sides)));
+            .when_some(self.images.as_ref().filter(|_| plain), |d, sides| d.child(image_view::preview(sides)));
 
         div()
             .key_context("ChangesView")

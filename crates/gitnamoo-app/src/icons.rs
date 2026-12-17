@@ -26,6 +26,16 @@ pub const SEARCH: &str = "icons/search.svg";
 pub const CLOSE: &str = "icons/close.svg";
 pub const TAG: &str = "icons/tag.svg";
 pub const BELL: &str = "icons/bell.svg";
+pub const HISTORY: &str = "icons/history.svg";
+pub const BLAME: &str = "icons/blame.svg";
+pub const INFO: &str = "icons/info.svg";
+pub const EXPAND: &str = "icons/expand.svg";
+pub const COLLAPSE: &str = "icons/collapse.svg";
+pub const MODE_DIFF: &str = "icons/mode-diff.svg";
+pub const MODE_SPLIT: &str = "icons/mode-split.svg";
+pub const MODE_BEFORE: &str = "icons/mode-before.svg";
+pub const MODE_AFTER: &str = "icons/mode-after.svg";
+pub const MODE_CURRENT: &str = "icons/mode-current.svg";
 
 const ALL: &[(&str, &[u8])] = &[
     (SETTINGS, include_bytes!("../assets/icons/settings.svg")),
@@ -50,6 +60,16 @@ const ALL: &[(&str, &[u8])] = &[
     (CLOSE, include_bytes!("../assets/icons/close.svg")),
     (TAG, include_bytes!("../assets/icons/tag.svg")),
     (BELL, include_bytes!("../assets/icons/bell.svg")),
+    (HISTORY, include_bytes!("../assets/icons/history.svg")),
+    (BLAME, include_bytes!("../assets/icons/blame.svg")),
+    (INFO, include_bytes!("../assets/icons/info.svg")),
+    (EXPAND, include_bytes!("../assets/icons/expand.svg")),
+    (COLLAPSE, include_bytes!("../assets/icons/collapse.svg")),
+    (MODE_DIFF, include_bytes!("../assets/icons/mode-diff.svg")),
+    (MODE_SPLIT, include_bytes!("../assets/icons/mode-split.svg")),
+    (MODE_BEFORE, include_bytes!("../assets/icons/mode-before.svg")),
+    (MODE_AFTER, include_bytes!("../assets/icons/mode-after.svg")),
+    (MODE_CURRENT, include_bytes!("../assets/icons/mode-current.svg")),
 ];
 
 pub struct Assets;
@@ -77,4 +97,20 @@ pub fn logo() -> std::sync::Arc<gpui::Image> {
 pub fn logo_img(size: f32) -> gpui::Img {
     use gpui::Styled;
     gpui::img(logo()).size(gpui::px(size)).flex_shrink_0().rounded(gpui::px(size * 0.22))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every svg in assets/icons is embedded, so a new icon can't render blank.
+    #[test]
+    fn every_icon_file_is_embedded() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().to_string();
+            if name.ends_with(".svg") {
+                let path = format!("icons/{name}");
+                assert!(super::ALL.iter().any(|(p, _)| *p == path), "{path} is not listed in icons::ALL");
+            }
+        }
+    }
 }

@@ -1,5 +1,5 @@
-//! App-wide notices: short messages shown as toasts in the tab bar, left of
-//! the bell button next to 설정, and kept in the list behind that button.
+//! App-wide notices: short messages shown as toasts at the top right (under
+//! the tab bar and toolbar), and kept in the list behind the bell next to 설정.
 
 use std::time::Duration;
 

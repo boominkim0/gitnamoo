@@ -15,7 +15,7 @@ use gpui::{
     UniformListScrollHandle, Window, actions, div, prelude::*, px, relative, uniform_list,
 };
 
-actions!(code_view, [SelectAllCode, CopyCode]);
+actions!(code_view, [SelectAllCode, CopyCode, CloseFileTool]);
 
 /// ⌘A / ⌃A select the whole visible file; ⌘C copies the selection.
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
@@ -25,6 +25,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new(sec!("a"), SelectAllCode, c),
         KeyBinding::new("ctrl-a", SelectAllCode, c),
         KeyBinding::new(sec!("c"), CopyCode, c),
+        KeyBinding::new("escape", CloseFileTool, c),
     ]
 }
 
@@ -52,13 +53,24 @@ pub enum CodeMode {
 impl CodeMode {
     const ALL: [CodeMode; 5] = [CodeMode::Diff, CodeMode::Split, CodeMode::Before, CodeMode::After, CodeMode::Current];
 
-    fn label(self) -> &'static str {
+    fn icon(self) -> &'static str {
         match self {
-            CodeMode::Diff => "변경",
-            CodeMode::Split => "비교",
-            CodeMode::Before => "수정 전",
-            CodeMode::After => "수정 후",
-            CodeMode::Current => "현재 파일",
+            CodeMode::Diff => crate::icons::MODE_DIFF,
+            CodeMode::Split => crate::icons::MODE_SPLIT,
+            CodeMode::Before => crate::icons::MODE_BEFORE,
+            CodeMode::After => crate::icons::MODE_AFTER,
+            CodeMode::Current => crate::icons::MODE_CURRENT,
+        }
+    }
+
+    /// Tooltip: the name and what it shows.
+    fn tip(self) -> &'static str {
+        match self {
+            CodeMode::Diff => "변경: 바뀐 줄만 위아래로",
+            CodeMode::Split => "비교: 수정 전과 후를 양옆으로",
+            CodeMode::Before => "수정 전: 바뀌기 전 파일 전체",
+            CodeMode::After => "수정 후: 바뀐 뒤 파일 전체",
+            CodeMode::Current => "현재 파일: 지금 작업 폴더의 파일",
         }
     }
 
@@ -77,20 +89,53 @@ impl CodeMode {
     }
 }
 
-/// Which file of which commit to show.
+/// Which file of which commit to show, or (`work`) a change in the working folder.
 #[derive(Clone, Debug)]
 pub struct CodeSpec {
     pub workdir: PathBuf,
     pub commit: ObjectId,
     pub parent: Option<ObjectId>,
     pub file: FileChange,
+    /// `Some(staged)`: a 작업사항 change, HEAD → index (staged) or index → working
+    /// folder (not staged). `commit` and `parent` are unused then.
+    pub work: Option<bool>,
 }
 
 impl CodeSpec {
+    /// A change in the working folder (`kind` Untracked for a new, unstaged file).
+    pub fn work(workdir: PathBuf, file: FileChange, staged: bool) -> Self {
+        let none = ObjectId::from_hex(&[b'0'; 40]).expect("zero id");
+        Self { workdir, commit: none, parent: None, file, work: Some(staged) }
+    }
+
     pub fn title(&self) -> String {
         let name = self.file.path.rsplit('/').next().unwrap_or(&self.file.path);
-        format!("{name} @ {}", self.commit.to_hex_with_len(7))
+        match self.work {
+            Some(staged) => format!("{name} ({})", work_label(staged)),
+            None => format!("{name} @ {}", self.commit.to_hex_with_len(7)),
+        }
     }
+
+    /// The path line of the header (standalone tabs also name the commit).
+    fn header_text(&self, standalone: bool) -> String {
+        match self.work {
+            Some(staged) if standalone => format!("{} · {}", self.file.path, work_label(staged)),
+            None if standalone => format!("{} · {}", self.file.path, self.commit.to_hex_with_len(7)),
+            _ => self.file.path.clone(),
+        }
+    }
+
+    /// 줄마다 작성자 makes sense: the file has a committed version to blame.
+    pub fn can_blame(&self) -> bool {
+        match self.work {
+            Some(_) => !matches!(self.file.kind, ChangeKind::Untracked | ChangeKind::Added),
+            None => self.file.kind != ChangeKind::Deleted,
+        }
+    }
+}
+
+pub fn work_label(staged: bool) -> &'static str {
+    if staged { "준비됨" } else { "작업 폴더" }
 }
 
 /// Parse `<repo> <commit> <file> [mode]` for `gitnamoo --code`.
@@ -109,11 +154,22 @@ pub fn spec_from_args(args: &[String]) -> anyhow::Result<(CodeSpec, CodeMode)> {
         .find(|f| f.path == *path)
         .unwrap_or(FileChange { kind: ChangeKind::Modified, path: path.clone(), old_path: None });
     let mode = rest.first().map_or(CodeMode::Diff, |m| CodeMode::from_key(m));
-    Ok((CodeSpec { workdir, commit, parent, file }, mode))
+    Ok((CodeSpec { workdir, commit, parent, file, work: None }, mode))
 }
 
 /// Ask the workspace to open this file in a tab of its own.
 pub struct OpenInTab(pub CodeSpec, pub CodeMode);
+
+/// "커밋 목록에서 보기" in a code tab's 파일 이력 / 줄마다 작성자: show the
+/// commit in the repository tab of `.0`.
+pub struct GoToCommit(pub PathBuf, pub ObjectId);
+
+/// "파일 이력" / "줄마다 작성자" in the header: show it in place.
+pub enum ShowFileTool {
+    History(String),
+    /// Blame at a commit, or (`None`) the working folder's version.
+    Blame(String, Option<ObjectId>),
+}
 
 /// Background colour of a line in a whole-file view.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -128,7 +184,7 @@ pub enum Mark {
 }
 
 /// The view mode is one app-wide setting: every inspector and code tab uses it.
-struct ModeSetting(CodeMode);
+pub(crate) struct ModeSetting(CodeMode);
 impl gpui::Global for ModeSetting {}
 
 pub fn init(cx: &mut App) {
@@ -136,7 +192,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(ModeSetting(mode));
 }
 
-fn global_mode(cx: &App) -> CodeMode {
+pub fn global_mode(cx: &App) -> CodeMode {
     cx.try_global::<ModeSetting>().map_or(CodeMode::Diff, |m| m.0)
 }
 
@@ -171,9 +227,18 @@ pub struct CodeView {
     split_x: f32,
     /// The file is a Git LFS pointer (its real content lives in LFS storage).
     lfs: bool,
+    /// Show "파일 이력" and "줄마다 작성자" next to the path (the inspector's code view).
+    file_tools: bool,
+    /// Draw the header (off when the parent draws its own, as 작업사항 does).
+    toolbar: bool,
+    /// A code tab's own 파일 이력 / 줄마다 작성자 (the inspector's are its parent's).
+    tool: Option<crate::file_tools::FileTool>,
 }
 
 impl EventEmitter<OpenInTab> for CodeView {}
+impl EventEmitter<ShowFileTool> for CodeView {}
+impl EventEmitter<GoToCommit> for CodeView {}
+impl EventEmitter<crate::commit_tab::OpenCommit> for CodeView {}
 
 impl SelectHost for CodeView {
     fn selection(&mut self) -> &mut Selection {
@@ -206,7 +271,61 @@ impl CodeView {
             focus: cx.focus_handle(),
             split_x: 0.0,
             lfs: false,
+            file_tools: false,
+            toolbar: true,
+            tool: None,
         }
+    }
+
+    /// 파일 이력 / 줄마다 작성자: a code tab shows it itself, the inspector's
+    /// code view asks its parent.
+    fn file_tool(&mut self, req: ShowFileTool, cx: &mut Context<Self>) {
+        use crate::file_tools::{BlameView, FileHistoryView, FileTool, FileToolEvent};
+        if !self.standalone {
+            cx.emit(req);
+            return;
+        }
+        let Some(workdir) = self.spec.as_ref().map(|s| s.workdir.clone()) else { return };
+        let wd = workdir.clone();
+        let on_event = move |this: &mut Self, ev: &FileToolEvent, cx: &mut Context<Self>| match ev {
+            FileToolEvent::Close => {
+                this.tool = None;
+                cx.notify();
+            }
+            FileToolEvent::GoTo(id) => cx.emit(GoToCommit(wd.clone(), *id)),
+            FileToolEvent::OpenCommit(id) => cx.emit(crate::commit_tab::OpenCommit(wd.clone(), *id)),
+        };
+        self.tool = Some(match req {
+            ShowFileTool::History(path) => {
+                let view = cx.new(|cx| FileHistoryView::new(workdir, path, cx));
+                let sub = cx.subscribe(&view, move |this, _, ev, cx| on_event(this, ev, cx));
+                FileTool::History { view, _sub: sub }
+            }
+            ShowFileTool::Blame(path, rev) => {
+                let view = cx.new(|cx| BlameView::new(workdir, path, rev, cx));
+                let sub = cx.subscribe(&view, move |this, _, ev, cx| on_event(this, ev, cx));
+                FileTool::Blame { view, _sub: sub }
+            }
+        });
+        cx.notify();
+    }
+
+    fn close_file_tool(&mut self, _: &CloseFileTool, _: &mut Window, cx: &mut Context<Self>) {
+        if self.tool.take().is_some() {
+            cx.notify();
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub fn with_file_tools(mut self) -> Self {
+        self.file_tools = true;
+        self
+    }
+
+    pub fn without_toolbar(mut self) -> Self {
+        self.toolbar = false;
+        self
     }
 
     pub fn with_spec(mut self, spec: CodeSpec, mode: CodeMode, cx: &mut Context<Self>) -> Self {
@@ -381,6 +500,9 @@ fn load_images(spec: &CodeSpec, mode: CodeMode, format: gpui::ImageFormat) -> Bo
 }
 
 fn load_body(spec: &CodeSpec, mode: CodeMode, cached: Option<Arc<FileDiff>>) -> (Body, Option<Arc<FileDiff>>) {
+    if let Some(staged) = spec.work {
+        return load_work_body(spec, staged, mode, cached);
+    }
     if let Some(format) = image_view::format_for(&spec.file.path) {
         return (load_images(spec, mode, format), None);
     }
@@ -456,6 +578,66 @@ fn load_body(spec: &CodeSpec, mode: CodeMode, cached: Option<Arc<FileDiff>>) -> 
                 Some(m) => file_body(bytes, |n| m.get(&n).copied().unwrap_or(Mark::None)),
             };
             (body, d)
+        }
+    }
+}
+
+/// A 작업사항 change: 수정 전 is HEAD (staged) or the index (not staged), 수정 후
+/// the index (staged) or the working folder (not staged). 현재 파일 is not offered.
+fn load_work_body(spec: &CodeSpec, staged: bool, mode: CodeMode, cached: Option<Arc<FileDiff>>) -> (Body, Option<Arc<FileDiff>>) {
+    let (wd, path) = (&spec.workdir, spec.file.path.as_str());
+    let untracked = spec.file.kind == ChangeKind::Untracked;
+    let err = |e: anyhow::Error| format!("{e:#}");
+    let before = || -> Option<Result<Vec<u8>, String>> {
+        match (staged, spec.file.kind) {
+            (_, ChangeKind::Untracked) | (true, ChangeKind::Added) => None,
+            (true, _) => Some(cli::file_at_head(wd, spec.file.old_path.as_deref().unwrap_or(path)).map_err(err)),
+            (false, _) => Some(cli::file_in_index(wd, path).map_err(err)),
+        }
+    };
+    let after = || -> Option<Result<Vec<u8>, String>> {
+        match (staged, spec.file.kind) {
+            (_, ChangeKind::Deleted) => None,
+            (true, _) => Some(cli::file_in_index(wd, path).map_err(err)),
+            (false, _) => Some(std::fs::read(wd.join(path)).map_err(|e| e.to_string())),
+        }
+    };
+    if let Some(format) = image_view::format_for(path) {
+        use image_view::{missing, side};
+        let old = || before().map_or_else(|| missing("수정 전", "새 파일입니다"), |b| side("수정 전", format, b));
+        let new = || after().map_or_else(|| missing("수정 후", "삭제된 파일입니다"), |b| side("수정 후", format, b));
+        let sides = match mode {
+            CodeMode::Before => vec![old()],
+            CodeMode::After | CodeMode::Current => vec![new()],
+            CodeMode::Diff | CodeMode::Split => vec![old(), new()],
+        };
+        return (Body::Images(sides), None);
+    }
+    let diff = || -> Result<Arc<FileDiff>, String> {
+        match &cached {
+            Some(d) => Ok(d.clone()),
+            None => cli::working_diff(wd, path, staged, untracked).map(Arc::new).map_err(err),
+        }
+    };
+    match mode {
+        CodeMode::Diff | CodeMode::Split => match diff() {
+            Ok(d) if d.binary => (Body::Message("바이너리 파일입니다".into()), Some(d)),
+            Ok(d) if mode == CodeMode::Diff => (Body::Lines(d.clone(), None), Some(d)),
+            Ok(d) => (Body::Split(Arc::new(cli::split_rows(&d))), Some(d)),
+            Err(e) => (Body::Message(e.into()), None),
+        },
+        CodeMode::Before => {
+            let Some(bytes) = before() else { return (Body::Message("새 파일이라 수정 전 내용이 없습니다".into()), None) };
+            let d = diff().ok();
+            let removed: HashSet<u32> =
+                d.iter().flat_map(|d| d.lines.iter()).filter(|l| l.kind == LineKind::Removed).filter_map(|l| l.old_no).collect();
+            (file_body(bytes, |n| if removed.contains(&n) { Mark::Removed } else { Mark::None }), d)
+        }
+        CodeMode::After | CodeMode::Current => {
+            let Some(bytes) = after() else { return (Body::Message("삭제한 파일이라 수정 후 내용이 없습니다".into()), None) };
+            let d = diff().ok();
+            let added = added_lines(d.as_deref());
+            (file_body(bytes, |n| if added.contains(&n) { Mark::Added } else { Mark::None }), d)
         }
     }
 }
@@ -580,81 +762,122 @@ fn split_side(number: Option<u32>, text: AnyElement, changed: bool, empty: bool,
         .into_any_element()
 }
 
+/// 변경 / 비교 / 수정 전 / 수정 후 / 현재 파일 (no 현재 파일 for a 작업사항 change).
+pub fn mode_tabs(current: CodeMode, work: bool, on_pick: impl Fn(CodeMode, &mut App) + 'static) -> impl IntoElement {
+    let on_pick = std::rc::Rc::new(on_pick);
+    let current = if work && current == CodeMode::Current { CodeMode::After } else { current };
+    let mut modes = div().flex().flex_shrink_0().items_center().gap_px().p_px().rounded_md().bg(theme::toolbar_bg());
+    for m in CodeMode::ALL.into_iter().filter(|m| !(work && *m == CodeMode::Current)) {
+        let active = m == current;
+        let on_pick = on_pick.clone();
+        modes = modes.child(
+            div()
+                .id(m.key())
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .border_1()
+                .when(active, |d| d.bg(theme::bg()).border_color(theme::border()))
+                .when(!active, |d| d.border_color(gpui::transparent_black()).hover(|s| s.bg(theme::hover())))
+                .tooltip(move |_, cx| crate::view::tooltip(m.tip(), cx))
+                .child(gpui::svg().path(m.icon()).size(px(14.)).text_color(if active { theme::text() } else { theme::text_muted() }))
+                .on_click(move |_, _, cx| on_pick(m, cx)),
+        );
+    }
+    modes
+}
+
+/// An icon button in a code header (the tooltip names it; the pane can be narrow).
+fn header_button(
+    id: &'static str,
+    icon: &'static str,
+    tip: &'static str,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::hover()))
+        .tooltip(move |_, cx| crate::view::tooltip(tip, cx))
+        .child(gpui::svg().path(icon).size(px(14.)).text_color(theme::text_soft()))
+        .on_click(on_click)
+}
+
+pub fn history_button(on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    header_button("file-history", crate::icons::HISTORY, "파일 이력: 이 파일을 바꾼 커밋 목록을 여기에 보여 줍니다", on_click)
+}
+
+pub fn blame_button(on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    header_button("file-blame", crate::icons::BLAME, "줄마다 작성자: 줄마다 마지막으로 바꾼 커밋과 작성자를 여기에 보여 줍니다 (blame)", on_click)
+}
+
+/// "새 탭에서 보기" at the right end of a code header.
+pub fn open_tab_button(on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    header_button("open-in-tab", crate::icons::OPEN_TAB, "새 탭에서 보기", on_click)
+}
+
 impl Render for CodeView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.selection.begin_frame();
-        let mut modes = div().flex().items_center().gap_px().p_px().rounded_md().bg(theme::toolbar_bg());
-        for m in CodeMode::ALL {
-            let active = m == self.mode;
-            modes = modes.child(
-                div()
-                    .id(m.key())
-                    .px_2p5()
-                    .py(px(2.))
-                    .rounded_sm()
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(active, |d| d.bg(theme::bg()).border_1().border_color(theme::border()).font_weight(FontWeight::MEDIUM))
-                    .when(!active, |d| d.text_color(theme::text_muted()).hover(|s| s.text_color(theme::text())))
-                    .child(m.label())
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_mode(m, cx))),
-            );
-        }
-        let path = self.spec.as_ref().map(|s| s.file.path.clone()).unwrap_or_default();
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .h(px(if self.standalone { 40. } else { 32. }))
-            .px_3()
-            .flex_shrink_0()
-            .border_b_1()
-            .border_color(theme::border())
-            .bg(theme::sidebar_bg())
-            .child(modes)
-            .child(
-                // The path is selectable text: drag (or double-click) and ⌘C to copy.
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .when(self.spec.is_some(), |d| {
-                        d.child(self.selection.text(
-                            Doc::Info(0),
-                            0,
-                            match &self.spec {
-                                Some(s) if self.standalone => format!("{} · {}", s.file.path, s.commit.to_hex_with_len(7)),
-                                _ => path,
-                            },
-                            cx,
-                        ))
-                    }),
-            )
-            .when(self.lfs, |d| d.child(lfs_badge()))
-            .when(!self.standalone && self.spec.is_some(), |d| {
-                d.child(
+        // A code tab's 파일 이력 / 줄마다 작성자 replaces the header and the code.
+        let tool: Option<AnyElement> = self.tool.as_ref().map(|t| t.render());
+        let work = self.spec.as_ref().is_some_and(|s| s.work.is_some());
+        let view = cx.entity().downgrade();
+        let modes = mode_tabs(self.mode, work, move |m, cx| {
+            view.update(cx, |this, cx| this.set_mode(m, cx)).ok();
+        });
+        let toolbar = self.toolbar.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .h(px(if self.standalone { 40. } else { 32. }))
+                .pl_3()
+                .pr_1p5()
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(theme::border())
+                .bg(theme::sidebar_bg())
+                .child(modes)
+                .child(
+                    // The path is selectable text: drag (or double-click) and ⌘C to copy.
                     div()
-                        .id("open-in-tab")
-                        .flex_shrink_0()
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
-                        .tooltip(|_, cx| crate::view::tooltip("새 탭에서 보기", cx))
-                        .child(gpui::svg().path(crate::icons::OPEN_TAB).size(px(14.)).text_color(theme::text_soft()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(spec) = this.spec.clone() {
-                                cx.emit(OpenInTab(spec, this.mode));
-                            }
-                        })),
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(theme::text_muted())
+                        .when_some(self.spec.as_ref().map(|s| s.header_text(self.standalone)), |d, text| {
+                            d.child(self.selection.text(Doc::Info(0), 0, text, cx))
+                        }),
                 )
-            });
+                .when(self.lfs, |d| d.child(lfs_badge()))
+                .when_some(self.spec.as_ref().filter(|_| self.file_tools), |d, spec| {
+                    let path = spec.file.path.clone();
+                    let blame = spec.can_blame().then(|| (spec.file.path.clone(), spec.work.is_none().then_some(spec.commit)));
+                    d.child(history_button(cx.listener(move |this, _, _, cx| this.file_tool(ShowFileTool::History(path.clone()), cx))))
+                        .when_some(blame, |d, (path, rev)| {
+                            d.child(blame_button(cx.listener(move |this, _, _, cx| this.file_tool(ShowFileTool::Blame(path.clone(), rev), cx))))
+                        })
+                })
+                .when(!self.standalone && self.spec.is_some(), |d| {
+                    d.child(open_tab_button(cx.listener(|this, _, _, cx| {
+                        if let Some(spec) = this.spec.clone() {
+                            cx.emit(OpenInTab(spec, this.mode));
+                        }
+                    })))
+                })
+        });
 
         let body: AnyElement = match &self.body {
             Body::Loading => div().p_3().text_sm().text_color(theme::text_muted()).child("불러오는 중…").into_any_element(),
@@ -764,6 +987,7 @@ impl Render for CodeView {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::close_file_tool))
             // Focus on any click (capture phase) so ⌘A/⌘C reach this view.
             .capture_any_mouse_down(cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .on_mouse_down(
@@ -782,8 +1006,8 @@ impl Render for CodeView {
             .size_full()
             .bg(theme::bg())
             .text_color(theme::text())
-            .child(toolbar)
-            .child(body)
+            .when_some(tool, |d, tool| d.child(tool))
+            .when(self.tool.is_none(), |d| d.children(toolbar).child(body))
     }
 }
 
