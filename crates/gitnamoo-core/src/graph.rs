@@ -159,7 +159,9 @@ impl LaneState {
                 lower.push(*e);
             }
             for &k in &from_node {
-                lower.push(Edge { from: node as u16, to: k as u16, color: self.lane_color[k] });
+                // A side row (stash) joins its parent in its own colour.
+                let color = if side && Some(k) == side_parent_lane { node_color } else { self.lane_color[k] };
+                lower.push(Edge { from: node as u16, to: k as u16, color });
             }
             GraphRow {
                 lane: node as u16,

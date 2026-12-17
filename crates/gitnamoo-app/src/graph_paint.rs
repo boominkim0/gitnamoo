@@ -168,15 +168,22 @@ pub fn graph_cell(cell: Cell, width: f32) -> impl IntoElement {
             };
 
             let trunk_lane = trunk.map(|(_, l)| l);
+            // The trunk starts at the HEAD row: the row above had none.
+            let prev_trunk_lane = if *is_head { None } else { trunk_lane };
             for e in row.upper.iter().filter(|e| fits(e.from, e.to)) {
                 let pair = prev_lower.as_deref().and_then(|l| joined(l, &row.upper, e.from));
                 match pair {
                     Some((a, b)) if fits(a, b) && b == e.to && a != b => {
-                        // A commit above leaving its lane: colour it as that commit.
-                        let c = match prev_node {
-                            Some((lane, c)) if *lane == a && e.from == e.to => *c,
-                            _ => e.color,
-                        };
+                        // The other half of this curve was painted by the row above: use the
+                        // same colour it chose (see the lower loop), so the curve never
+                        // changes colour where it crosses the row boundary.
+                        let c = prev_lower
+                            .as_deref()
+                            .and_then(|l| l.iter().find(|i| i.from == a && i.to == b))
+                            .map_or(e.color, |i| match prev_node {
+                                Some((lane, pc)) if *lane == a && Some(b) == prev_trunk_lane => *pc,
+                                _ => i.color,
+                            });
                         add(c, None, second_half(x(a), x(b), mid - h));
                     }
                     _ if e.from == e.to => add(e.color, Some(e.from), vec![point(x(e.from), top), point(x(e.to), mid)]),
