@@ -37,6 +37,8 @@ scripts/bundle-macos.sh                # target/release/gitnamoo.app
 | `history_*.rs` | `view.rs`의 자식 모듈: 커밋 검색(`history_search`), 파일 이력·blame·작업 기록 창(`history_panels`), 실행 취소 알림·태그·서명·서브모듈(`history_extras`), 커밋 정리(`history_rebase`) |
 | `changes.rs` + `changes_*.rs` | 작업사항 화면과 그 자식 모듈(줄 준비, amend, 충돌) |
 | `code_view.rs` | 코드 보기(변경·비교·수정 전·후) |
+| `file_tools.rs`, `commit_tab.rs` | 파일 이력·줄마다 작성자(코드 탭·작업사항·코드 탭 공용), 커밋 하나를 여는 탭 |
+| `changes_tools.rs` | `changes.rs`의 자식 모듈: 작업사항 diff 머리줄(보기 선택·파일 이력·줄마다 작성자·새 탭) |
 | `picker.rs` + `bulk_register.rs` | 새 탭 화면, 저장소 일괄 등록 |
 | `help_content.rs`, `help_view.rs`, `tour_*.rs` | 설명서 데이터·창, 첫 실행 튜토리얼 |
 | `recent.rs`, `dirs.rs` | 설정·세션 저장(`layout.txt` 키=값) |
