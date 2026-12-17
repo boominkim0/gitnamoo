@@ -96,6 +96,9 @@ impl RepoView {
 
     /// Esc: close the topmost commits-screen panel, or the search.
     pub(super) fn close_history_panel(&mut self, _: &CloseHistoryPanel, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_top_dialog(window, cx) || self.close_branch_search_if_focused(window, cx) {
+            return;
+        }
         let closed_panel = self.hx.tag_prompt.take().is_some() || self.hx.rebase.take().is_some() || self.hx.panel.take().is_some();
         if !closed_panel && self.hx.search.take().is_some() {
             if let Some(ix) = self.selected {
@@ -216,18 +219,6 @@ impl RepoView {
 
     pub(super) fn render_search_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.hx.search.as_ref()?;
-        let total = self.history.as_ref().map_or(0, |h| h.len());
-        let status: SharedString = if let Some(e) = &s.error {
-            e.clone()
-        } else if s.pending {
-            "찾는 중…".into()
-        } else {
-            match &s.results {
-                Some(r) if r.is_empty() => "맞는 커밋이 없습니다".into(),
-                Some(r) => format!("{}개 / 전체 {total}개", r.len()).into(),
-                None => "path:경로 로 그 파일을 바꾼 커밋만 볼 수 있습니다".into(),
-            }
-        };
         Some(
             div()
                 .flex()
@@ -239,18 +230,9 @@ impl RepoView {
                 .bg(theme::sidebar_bg())
                 .border_b_1()
                 .border_color(theme::border())
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::text_muted()).child("커밋 검색"))
+                .child(icon(icons::SEARCH, theme::text_muted()))
                 .child(div().flex_1().min_w_0().child(s.input.clone()))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .max_w(px(360.))
-                        .truncate()
-                        .text_xs()
-                        .text_color(if s.error.is_some() { theme::warn_fg() } else { theme::text_muted() })
-                        .child(status),
-                )
-                .child(small_button("search-close".into(), "닫기 (Esc)", false, cx.listener(|this, _, window, cx| this.close_search(window, cx))))
+                .child(crate::modal::close_icon("search-close", cx.listener(|this, _, window, cx| this.close_search(window, cx))))
                 .into_any_element(),
         )
     }
@@ -261,23 +243,6 @@ impl RepoView {
         let Some(scroll) = self.hx.search.as_ref().map(|s| s.scroll.clone()) else { return div().into_any_element() };
         let cols = self.cols;
         let graph_w = f32::from(graph_paint::width_for(1));
-        let header = div()
-            .flex()
-            .h(px(26.))
-            .items_center()
-            .pl_2()
-            .pr(px(8.))
-            .gap_2()
-            .text_xs()
-            .text_color(theme::text_muted())
-            .bg(theme::sidebar_bg())
-            .border_b_1()
-            .border_color(theme::border())
-            .child(div().w(px(graph_w)).flex_shrink_0())
-            .child(div().flex_1().min_w_0().truncate().child(format!("설명 (검색 결과 {}개)", rows.len())))
-            .child(div().w(px(cols.author)).flex_shrink_0().child("작성자"))
-            .child(div().w(px(cols.date)).flex_shrink_0().child("날짜"))
-            .child(div().w(px(cols.sha)).flex_shrink_0().child("커밋"));
         let count = rows.len();
         let list = uniform_list(
             "commits-filtered",
@@ -325,6 +290,22 @@ impl RepoView {
         } else {
             scrollbar::with_vertical("commit-filtered-sb", list, scrollbar::base(&scroll)).into_any_element()
         };
-        div().flex().flex_col().flex_1().min_h_0().child(header).child(body).into_any_element()
+        let (pad, gap) = (8.0, 8.0);
+        let right_of_sha = pad + cols.sha;
+        let right_of_date = right_of_sha + gap + cols.date;
+        let right_of_author = right_of_date + gap + cols.author;
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(body)
+            .when(count > 0, |d| {
+                d.child(column_splitter(Col::Author, ColEdge::Right(right_of_author), gap, cx))
+                    .child(column_splitter(Col::Date, ColEdge::Right(right_of_date), gap, cx))
+                    .child(column_splitter(Col::Sha, ColEdge::Right(right_of_sha), gap, cx))
+            })
+            .into_any_element()
     }
 }

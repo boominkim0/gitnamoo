@@ -99,8 +99,21 @@ impl RepoView {
         .detach();
     }
 
+    /// The 작업 기록 panel is showing on the right.
+    pub(super) fn reflog_open(&self) -> bool {
+        matches!(self.hx.panel, Some(Panel::Reflog(_)))
+    }
+
+    /// Show or hide 작업 기록 on the right (it takes the terminal's place while open).
     pub(super) fn show_reflog(&mut self, _: &ShowReflog, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reflog_open() {
+            self.hx.panel = None;
+            cx.notify();
+            return;
+        }
         let Some(workdir) = self.repo.as_ref().map(|r| r.workdir().to_path_buf()) else { return };
+        // One panel on the right at a time (the terminal's shells keep running).
+        self.terminal_open = false;
         self.hx.panel = Some(Panel::Reflog(None));
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -171,11 +184,8 @@ impl RepoView {
                 format!("{} @ {}", b.path, b.rev.to_hex_with_len(7)),
                 self.render_blame(b, cx),
             ),
-            Panel::Reflog(r) => (
-                "작업 기록".into(),
-                "HEAD가 옮겨 다닌 최근 30개 기록입니다. 고른 시점으로 지금 브랜치를 리셋합니다.".into(),
-                self.render_reflog(r.as_ref(), cx),
-            ),
+            // Shown on the right instead (render_reflog_sidebar).
+            Panel::Reflog(_) => return None,
         };
         let view = cx.entity().downgrade();
         let close = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
@@ -377,16 +387,31 @@ impl RepoView {
                     .id(("reflog-row", i))
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .px_4()
+                    .gap_2()
+                    .px_3()
                     .py(px(6.))
                     .border_b_1()
                     .border_color(theme::border())
                     .text_sm()
                     .hover(|s| s.bg(theme::hover()))
-                    .child(div().w(px(110.)).flex_shrink_0().text_xs().text_color(theme::text_muted()).child(date::format_list(e.time, now)))
-                    .child(div().w(px(64.)).flex_shrink_0().font_family(theme::MONO).text_xs().text_color(theme::text_muted()).child(e.id.to_hex_with_len(7).to_string()))
-                    .child(div().flex_1().min_w_0().truncate().child(e.message.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .child(div().truncate().child(e.message.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(theme::text_muted())
+                                    .child(div().font_family(theme::MONO).child(e.id.to_hex_with_len(7).to_string()))
+                                    .child(date::format_list(e.time, now)),
+                            ),
+                    )
                     .child(small_button(
                         SharedString::from(format!("reflog-reset-{i}")),
                         if i == 0 { "지금 위치" } else { "이 시점으로" },
@@ -399,11 +424,58 @@ impl RepoView {
     }
 }
 
+impl RepoView {
+    /// 작업 기록 as a panel on the right of the repository view.
+    pub(super) fn render_reflog_sidebar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(Panel::Reflog(r)) = &self.hx.panel else { return None };
+        let body = self.render_reflog(r.as_ref(), cx);
+        Some(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(theme::bg())
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .pl_3()
+                        .pr_2()
+                        .py_2()
+                        .flex_shrink_0()
+                        .border_b_1()
+                        .border_color(theme::border())
+                        .bg(theme::sidebar_bg())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pt(px(4.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("작업 기록"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme::text_muted())
+                                        .whitespace_normal()
+                                        .child("HEAD가 옮겨 다닌 최근 30개 기록입니다. 고른 시점으로 지금 브랜치를 리셋합니다."),
+                                ),
+                        )
+                        .child(crate::modal::close_icon("reflog-close", cx.listener(|this, _, _, cx| this.close_panel(cx)))),
+                )
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element(),
+        )
+    }
+}
+
 /// Closes an overlay (from its button or a click outside it).
 pub(super) type OnClose = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// A large card over the repository view with a title row and a close
-/// button; clicking outside the card also closes it.
+/// A large panel over the repository view (see `modal::Modal::panel`).
 pub(super) fn overlay_card(
     id: &'static str,
     title: String,
@@ -411,46 +483,7 @@ pub(super) fn overlay_card(
     body: AnyElement,
     on_close: OnClose,
 ) -> AnyElement {
-    let close = on_close.clone();
-    let card = div()
-        .id(id)
-        .size_full()
-        .flex()
-        .flex_col()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::bg())
-        .shadow_lg()
-        .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_3()
-                .h(px(44.))
-                .px_4()
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(theme::border())
-                .bg(theme::sidebar_bg())
-                .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).child(title))
-                .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::text_muted()).child(subtitle))
-                .child(small_button(SharedString::from(format!("{id}-close")), "닫기 (Esc)", false, move |_, w, cx| close(w, cx))),
-        )
-        .child(div().flex_1().min_h_0().child(body));
-    gpui::deferred(
-        div()
-            .absolute()
-            .inset_0()
-            .p(px(32.))
-            .bg(theme::overlay())
-            .on_mouse_down(MouseButton::Left, move |_, w, cx| on_close(w, cx))
-            .child(card),
-    )
-    .with_priority(1)
-    .into_any_element()
+    crate::modal::Modal::panel(id, title, body, on_close).subtitle(subtitle).render()
 }
 
 pub(super) fn message_body(text: impl Into<SharedString>) -> AnyElement {

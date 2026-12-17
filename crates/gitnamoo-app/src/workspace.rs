@@ -70,6 +70,8 @@ pub struct Workspace {
     tour: Option<(Entity<TourView>, Subscription)>,
     /// The tour was finished or skipped before (never starts by itself again).
     tour_seen: bool,
+    /// The notice list behind the bell button is open.
+    notices_open: bool,
 }
 
 impl Workspace {
@@ -78,6 +80,7 @@ impl Workspace {
         let mut this = Self {
             focus: cx.focus_handle(),
             settings: None,
+            notices_open: false,
             tabs: Vec::new(),
             active: 0,
             tab_scroll: ScrollHandle::new(),
@@ -459,6 +462,49 @@ impl Workspace {
                 .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
         )
         .child(drag("drag-right").flex_1().min_w(px(40.)))
+        .child({
+            let unread = crate::notices::unread(cx);
+            div()
+                .id("notices-button")
+                .relative()
+                .w(px(28.))
+                .h(px(26.))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .cursor_pointer()
+                .when(self.notices_open, |d| d.bg(theme::selection()))
+                .hover(|s| s.bg(theme::hover()))
+                .tooltip(|_, cx| crate::view::tooltip("알림", cx))
+                .child(gpui::svg().path(icons::BELL).size(px(16.)).text_color(theme::text_soft()))
+                .when(unread > 0, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(1.))
+                            .right(px(0.))
+                            .min_w(px(14.))
+                            .h(px(14.))
+                            .px(px(3.))
+                            .rounded_full()
+                            .bg(theme::accent())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(9.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme::on_accent())
+                            .child(if unread > 99 { "99+".to_string() } else { unread.to_string() }),
+                    )
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.notices_open = !this.notices_open;
+                    crate::notices::mark_read(cx);
+                    cx.notify();
+                }))
+        })
         .child(
             div()
                 .id("settings-button")
@@ -573,8 +619,12 @@ impl Workspace {
         }
     }
 
+    /// Esc: close the settings dialog, or the notice list.
     fn close_settings(&mut self, _: &CloseSettings, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.take().is_some() {
+        if self.notices_open {
+            self.notices_open = false;
+            cx.notify();
+        } else if self.settings.take().is_some() {
             window.focus(&self.focus, cx);
             cx.notify();
         }
@@ -634,7 +684,21 @@ impl Workspace {
             .text_color(theme::text())
             // Clicks inside the card don't reach the backdrop.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().pb(px(6.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child("설정"))
+            // Same header as every other modal: the title, and the close icon in the top-right corner.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .mt(px(-6.))
+                    .mr(px(-10.))
+                    .mb(px(14.))
+                    .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child("설정"))
+                    .child(crate::modal::close_icon(
+                        "settings-close",
+                        cx.listener(|this, _, window, cx| this.close_settings(&CloseSettings, window, cx)),
+                    )),
+            )
             .child(
                 div()
                     .flex()
@@ -656,20 +720,6 @@ impl Workspace {
                                     .child(format!("버전 {} · 한국어로 쓰는 가벼운 Git 클라이언트", env!("CARGO_PKG_VERSION"))),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("settings-close")
-                            .size(px(26.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_color(theme::text_muted())
-                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
-                            .child("✕")
-                            .on_click(cx.listener(|this, _, window, cx| this.close_settings(&CloseSettings, window, cx))),
-                    ),
             )
             .child({
                 // The rows scroll inside the card; the title and close button stay put.
@@ -820,9 +870,61 @@ impl Render for Workspace {
             .text_color(theme::text())
             .child(self.render_tab_bar(cx))
             .child(div().flex_1().min_h_0().child(body))
+            .child(self.render_toasts(cx))
+            .children(self.render_notices_panel(cx))
             .children(self.render_settings(cx))
             .children(self.help.as_ref().map(|(h, _)| gpui::deferred(h.clone()).with_priority(3)))
             .children(self.tour.as_ref().map(|(t, _)| gpui::deferred(t.clone()).with_priority(4)))
+    }
+}
+
+impl Workspace {
+    /// Toasts in the tab bar, just left of the bell: the active tab's progress/undo, then notices.
+    fn render_toasts(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut items: Vec<AnyElement> = match &self.tabs[self.active] {
+            Tab::Repo(v, _) => v.update(cx, |v, cx| v.render_tab_toasts(cx)),
+            _ => Vec::new(),
+        };
+        items.extend(crate::notices::toasts(cx).iter().map(crate::notices::render_toast));
+        gpui::deferred(
+            div()
+                .absolute()
+                .top(px(2.))
+                // Settings (28 + 8 margin) and the bell (28) sit at the right end.
+                .right(px(8. + 28. + 28. + 6.))
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap_2()
+                .children(items),
+        )
+        .with_priority(2)
+    }
+
+    /// The bell's list, under the button; a click elsewhere closes it.
+    fn render_notices_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.notices_open {
+            return None;
+        }
+        let panel = crate::notices::render_list(cx, |_, _, cx| crate::notices::clear(cx));
+        Some(
+            gpui::deferred(
+                div()
+                    .id("notices-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.notices_open = false;
+                            cx.notify();
+                        }),
+                    )
+                    .child(div().absolute().top(px(TAB_BAR_H - 2.)).right(px(44.)).child(panel)),
+            )
+            .with_priority(3)
+            .into_any_element(),
+        )
     }
 }
 

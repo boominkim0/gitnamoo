@@ -30,6 +30,8 @@ pub(super) struct AgentState {
     /// Set when this tab is a linked worktree: the main working tree.
     main_repo: Option<PathBuf>,
     filter: Entity<TextInput>,
+    /// The branch search box is shown (opened with the search icon).
+    pub filter_open: bool,
     /// Something changed outside while this tab was not being looked at.
     outside_change: bool,
     tab_active: bool,
@@ -48,7 +50,7 @@ pub(super) struct AgentState {
 
 impl AgentState {
     pub fn new(window: &mut Window, cx: &mut Context<RepoView>) -> Self {
-        let filter = cx.new(|cx| TextInput::new("브랜치 검색", cx));
+        let filter = cx.new(|cx| TextInput::new("브랜치·태그·원격·워크트리 찾기", cx));
         let subs = vec![
             cx.observe(&filter, |_, _, cx| cx.notify()),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -85,6 +87,7 @@ impl AgentState {
             worktrees: Arc::from([]),
             main_repo: None,
             filter,
+            filter_open: false,
             outside_change: false,
             tab_active: true,
             window_active: window.is_window_active(),
@@ -386,13 +389,20 @@ impl RepoView {
         if self.agents.worktrees.len() < 2 {
             return list;
         }
-        let collapsed = self.collapsed.contains("worktree");
+        let filtering = !self.agents_filter_empty(cx);
+        if filtering && !self.agents.worktrees.iter().any(|w| self.worktree_matches(w, cx)) {
+            return list;
+        }
+        let collapsed = self.collapsed.contains("worktree") && !filtering;
         list = list.child(section_header("worktree", "워크트리", self.agents.worktrees.len(), collapsed, cx));
         if collapsed {
             return list;
         }
         let here = worktree::canonical(&self.here());
         for (i, w) in self.agents.worktrees.iter().enumerate() {
+            if !self.worktree_matches(w, cx) {
+                continue;
+            }
             let is_here = worktree::canonical(&w.path) == here;
             let gone = w.prunable.is_some();
             let title = match (&w.branch, w.bare) {
@@ -417,13 +427,25 @@ impl RepoView {
                     .when(is_here, |d| d.bg(theme::selection()).text_color(theme::text()))
                     .when(!is_here, |d| d.hover(|s| s.bg(theme::hover())))
                     .when(gone, |d| d.opacity(0.6))
+                    .tooltip(move |_, cx| {
+                        tooltip(
+                            if is_here {
+                                "지금 이 탭에서 보고 있는 워크트리입니다"
+                            } else if gone {
+                                "폴더가 사라진 워크트리입니다"
+                            } else {
+                                "클릭하면 이 워크트리를 새 탭에서 엽니다"
+                            },
+                            cx,
+                        )
+                    })
                     .child(
                         div()
                             .w(px(16.))
                             .flex_shrink_0()
                             .flex()
                             .justify_center()
-                            .child(svg().path(if is_here { icons::CURRENT } else { icons::FOLDER }).size(px(12.)).text_color(
+                            .child(svg().path(if is_here { icons::CURRENT } else { icons::OPEN_TAB }).size(px(12.)).text_color(
                                 if is_here { theme::accent() } else { theme::text_muted() },
                             )),
                     )
@@ -463,8 +485,80 @@ impl RepoView {
 
     // ---------------------------------------------------------------- branches
 
-    pub(super) fn render_branch_filter(&self) -> impl IntoElement {
-        div().px(px(SIDE_PAD)).pt(px(10.)).flex_shrink_0().child(self.agents.filter.clone())
+    pub(super) fn render_branch_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(SIDE_PAD))
+            .pt(px(10.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(self.agents.filter.clone()))
+            .child(row_action(
+                "branch-search-close".into(),
+                icons::CLOSE,
+                "검색 닫기 (Esc)",
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_branch_search(window, cx);
+                }),
+            ))
+    }
+
+    /// The search icon at the top of the sidebar: shows or hides the sidebar filter.
+    pub(super) fn branch_search_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        row_action(
+            "branch-search".into(),
+            icons::SEARCH,
+            "사이드바에서 찾기 (브랜치·태그·원격·워크트리·임시저장)",
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                if this.agents.filter_open {
+                    this.close_branch_search(window, cx);
+                } else {
+                    this.agents.filter_open = true;
+                    this.agents.filter.update(cx, |f, cx| f.focus(window, cx));
+                    cx.notify();
+                }
+            }),
+        )
+    }
+
+    fn close_branch_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agents.filter_open = false;
+        self.agents.filter.update(cx, |f, cx| f.reset(window, cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Esc in the branch search box closes it.
+    pub(super) fn close_branch_search_if_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.agents.filter_open || !self.agents.filter.read(cx).is_focused(window) {
+            return false;
+        }
+        self.close_branch_search(window, cx);
+        true
+    }
+
+    /// True when the sidebar filter is empty or one of `texts` contains it.
+    pub(super) fn sidebar_matches(&self, texts: &[&str], cx: &App) -> bool {
+        let q = self.filter_query(cx);
+        q.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&q))
+    }
+
+    /// Rows the sidebar filter leaves, over every section.
+    pub(super) fn sidebar_match_count(&self, cx: &App) -> usize {
+        let refs = self.refs.iter().filter(|r| matches!(r.kind, RefKind::Local | RefKind::Remote | RefKind::Tag)).filter(|r| self.sidebar_matches(&[&r.name], cx)).count();
+        let remotes = self.remote.remotes.iter().filter(|r| self.sidebar_matches(&[&r.name, &r.url], cx)).count();
+        let worktrees = if self.agents.worktrees.len() < 2 { 0 } else { self.agents.worktrees.iter().filter(|w| self.worktree_matches(w, cx)).count() };
+        let subs = self.hx.submodules.iter().filter(|s| self.sidebar_matches(&[&s.path], cx)).count();
+        let stashes = self.stashes.iter().filter(|s| self.sidebar_matches(&[&s.message], cx)).count();
+        refs + remotes + worktrees + subs + stashes
+    }
+
+    fn worktree_matches(&self, w: &Worktree, cx: &App) -> bool {
+        let path = w.path.display().to_string();
+        self.sidebar_matches(&[w.branch.as_deref().unwrap_or(""), &path], cx)
     }
 
     fn filter_query(&self, cx: &App) -> String {
@@ -493,11 +587,6 @@ impl RepoView {
                 Some(f) => folders.entry(f.to_string()).or_default().push(r),
                 None => plain.push(r),
             }
-        }
-        if filtering && folders.is_empty() && plain.is_empty() {
-            return list.child(
-                div().px(px(SIDE_PAD + 24.)).py(px(4.)).text_size(px(12.)).text_color(theme::text_dim()).child("일치하는 이름 없음"),
-            );
         }
         for (folder, refs) in folders {
             let key = format!("bf:{kind:?}:{folder}");
@@ -538,12 +627,14 @@ impl RepoView {
 
     fn ref_row(&self, kind: RefKind, r: &RefLabel, text: String, nested: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let is_current = kind == RefKind::Local && self.head_branch.as_deref() == Some(&*r.name);
-        let elsewhere = kind == RefKind::Local && !is_current && self.branch_holder(&r.name).is_some();
+        let holder = if kind == RefKind::Local && !is_current { self.branch_holder(&r.name).map(|w| w.path.clone()) } else { None };
+        let elsewhere = holder.is_some();
         let label = r.clone();
         let target = r.target;
         side_row(SharedString::from(format!("ref-{kind:?}-{}", r.name)))
             .hover(|s| s.bg(theme::hover()))
-            .when(nested, |d| d.pl(px(SIDE_PAD + 16.)))
+            // Rows inside a branch folder hang off a guide line under the folder's chevron.
+            .when(nested, |d| d.ml(px(SIDE_PAD + 8.)).pl(px(SIDE_PAD + 2.)).border_l_1().border_color(theme::border()).rounded_l(px(0.)))
             .when(is_current, |d| d.font_weight(FontWeight::MEDIUM).text_color(theme::text()))
             .child(
                 div()
@@ -551,14 +642,41 @@ impl RepoView {
                     .flex_shrink_0()
                     .flex()
                     .justify_center()
-                    .when(is_current, |d| d.child(svg().path(icons::CURRENT).size(px(12.)).text_color(theme::accent())))
-                    .when(elsewhere, |d| d.child(svg().path(icons::FOLDER).size(px(12.)).text_color(theme::text_muted()))),
+                    .child(
+                        svg()
+                            .path(match kind {
+                                _ if is_current => icons::CURRENT,
+                                RefKind::Remote => icons::CLOUD,
+                                RefKind::Tag => icons::TAG,
+                                _ => icons::BRANCH,
+                            })
+                            .size(px(12.))
+                            .text_color(if is_current { theme::accent() } else { theme::text_dim() }),
+                    ),
             )
             .child(div().min_w_0().truncate().child(text))
             .children((kind == RefKind::Local).then(|| self.pr_badge(&r.name)).flatten())
-            .when(elsewhere, |d| {
-                d.child(small_tag("워크트리"))
-                    .tooltip(|_, cx| tooltip("다른 워크트리에서 체크아웃한 브랜치입니다", cx))
+            .when(elsewhere, |d| d.child(small_tag("워크트리")))
+            .when_some(holder, |d, path| {
+                d.child(div().flex_1()).child(row_action(
+                    SharedString::from(format!("ref-open-{}", r.name)),
+                    icons::OPEN_TAB,
+                    "이 브랜치를 체크아웃한 워크트리를 새 탭에서 엽니다",
+                    cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(OpenRepoTab(path.clone()));
+                    }),
+                ))
+            })
+            .tooltip(move |_, cx| {
+                tooltip(
+                    match (kind, elsewhere) {
+                        (RefKind::Local, true) => "클릭: 커밋 목록에서 이 브랜치 위치로 이동 (다른 워크트리에서 체크아웃 중)",
+                        (RefKind::Local, false) => "클릭: 커밋 목록에서 이 브랜치 위치로 이동 · 더블클릭: 체크아웃",
+                        _ => "클릭: 커밋 목록에서 이 위치로 이동 · 더블클릭: 체크아웃",
+                    },
+                    cx,
+                )
             })
             .on_mouse_down(MouseButton::Right, {
                 let label = label.clone();
@@ -598,6 +716,28 @@ pub(super) fn folder_of(kind: RefKind, name: &str) -> Option<&str> {
         }
     }
     (cut > 0 && cut + 1 < name.len()).then(|| &name[..cut])
+}
+
+/// A small icon button at the right of a sidebar row.
+fn row_action(
+    id: SharedString,
+    icon_path: &'static str,
+    tip: &'static str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .size(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::hover()))
+        .tooltip(move |_, cx| tooltip(tip, cx))
+        .child(svg().path(icon_path).size(px(12.)).text_color(theme::text_muted()))
+        .on_click(on_click)
 }
 
 fn small_tag(text: &'static str) -> impl IntoElement {

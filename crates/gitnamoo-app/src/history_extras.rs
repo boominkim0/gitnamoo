@@ -71,9 +71,10 @@ impl RepoView {
                 this.busy = None;
                 match res {
                     Ok(undo) => {
-                        this.message = Some(format!("{label} 완료").into());
-                        if let Some(u) = undo {
-                            this.show_undo(format!("{label} 완료"), u, cx);
+                        // The undo toast says it already; otherwise a plain toast.
+                        match undo {
+                            Some(u) => this.show_undo(format!("{label} 완료"), u, cx),
+                            None => this.message = Some(format!("{label} 완료").into()),
                         }
                         this.reload(cx);
                     }
@@ -151,21 +152,7 @@ impl RepoView {
     pub(super) fn render_undo_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = self.hx.undo.as_ref()?;
         let busy = self.busy.is_some();
-        let card = div()
-            .id("undo-toast")
-            .flex()
-            .items_center()
-            .gap_3()
-            .pl_4()
-            .pr_2()
-            .py_2()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::bg())
-            .shadow_lg()
-            .text_sm()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let card = notices::card("undo-toast")
             .child(t.text.clone())
             .child(
                 div()
@@ -181,28 +168,14 @@ impl RepoView {
                     .when(!busy, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)).on_click(cx.listener(|this, _, window, cx| this.undo_last(window, cx))))
                     .child("실행 취소"),
             )
-            .child(
-                div()
-                    .id("undo-close")
-                    .size(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_md()
-                    .text_color(theme::text_muted())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
-                    .child("✕")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.hx.undo = None;
-                        cx.notify();
-                    })),
-            );
-        Some(
-            gpui::deferred(div().absolute().left_0().right_0().bottom(px(24.)).flex().justify_center().child(card))
-                .with_priority(1)
-                .into_any_element(),
-        )
+            .child(notices::close_button(
+                "undo-close",
+                cx.listener(|this, _, _, cx| {
+                    this.hx.undo = None;
+                    cx.notify();
+                }),
+            ));
+        Some(card.into_any_element())
     }
 
     // ------------------------------------------------------------------ tags
@@ -238,21 +211,10 @@ impl RepoView {
 
     pub(super) fn render_tag_prompt(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.hx.tag_prompt.as_ref()?;
-        let dialog = div()
-            .id("tag-dialog")
-            .w(px(400.))
-            .p_4()
+        let body = div()
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::bg())
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().font_weight(FontWeight::MEDIUM).child("태그 만들기"))
-            .child(div().text_xs().text_color(theme::text_muted()).child(format!("커밋: {}", &p.rev[..p.rev.len().min(10)])))
             .child(p.name.clone())
             .child(p.message.clone())
             .child(
@@ -261,36 +223,24 @@ impl RepoView {
                     .text_color(theme::text_muted())
                     .whitespace_normal()
                     .child("설명을 비우면 이름만 있는 태그(lightweight)를 만듭니다. 만든 태그는 사이드바 태그 메뉴에서 올릴 수 있습니다."),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(small_button("tag-cancel".into(), "취소", false, cx.listener(|this, _, window, cx| {
-                        this.hx.tag_prompt = None;
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    })))
-                    .child(
-                        div()
-                            .id("tag-ok")
-                            .px_3()
-                            .py(px(2.))
-                            .rounded_sm()
-                            .text_xs()
-                            .text_color(theme::on_accent())
-                            .bg(theme::accent())
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .child("만들기")
-                            .on_click(cx.listener(|this, _, window, cx| this.submit_tag(window, cx))),
-                    ),
             );
+        let close = self.modal_close(cx, |this, window, cx| {
+            this.hx.tag_prompt = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        let cancel = close.clone();
         Some(
-            gpui::deferred(div().absolute().inset_0().flex().justify_center().pt(px(120.)).bg(theme::overlay_strong()).child(dialog))
-                .with_priority(2)
-                .into_any_element(),
+            crate::modal::Modal::dialog("tag-dialog", "태그 만들기", 420., body, close)
+                .subtitle(format!("커밋: {}", &p.rev[..p.rev.len().min(10)]))
+                .footer(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(crate::modal::button("tag-cancel", "취소", false, move |_, w, cx| cancel(w, cx)))
+                        .child(crate::modal::button("tag-ok", "만들기", true, cx.listener(|this, _, window, cx| this.submit_tag(window, cx)))),
+                )
+                .render(),
         )
     }
 
@@ -348,12 +298,19 @@ impl RepoView {
         if self.hx.submodules.is_empty() {
             return list;
         }
-        let collapsed = self.collapsed.contains("submodule");
+        let filtering = !self.agents_filter_empty(cx);
+        if filtering && !self.hx.submodules.iter().any(|s| self.sidebar_matches(&[&s.path], cx)) {
+            return list;
+        }
+        let collapsed = self.collapsed.contains("submodule") && !filtering;
         list = list.child(section_header("submodule", "서브모듈", self.hx.submodules.len(), collapsed, cx));
         if collapsed {
             return list;
         }
         for (i, s) in self.hx.submodules.iter().enumerate() {
+            if !self.sidebar_matches(&[&s.path], cx) {
+                continue;
+            }
             let note = match s.state {
                 SubmoduleState::UpToDate => None,
                 SubmoduleState::NotInitialized => Some("받지 않음"),
@@ -370,6 +327,9 @@ impl RepoView {
                     .when_some(note, |d, n| d.child(div().flex_shrink_0().text_xs().text_color(theme::warn_fg()).child(n)))
                     .on_click(cx.listener(move |this, _, _, cx| this.copy(path.clone(), cx))),
             );
+        }
+        if filtering {
+            return list;
         }
         list.child(
             side_row("submodule-update".into())

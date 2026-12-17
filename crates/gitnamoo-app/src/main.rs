@@ -21,6 +21,8 @@ mod graph_paint;
 mod help_content;
 mod help_view;
 mod input;
+mod modal;
+mod notices;
 mod icons;
 mod image_view;
 mod picker;
@@ -82,6 +84,7 @@ fn main() {
         filetree::init(cx);
         avatars::init(cx);
         update_check::init(cx);
+        notices::init(cx);
         code_view::init(cx);
         cx.on_action(|_: &ToggleGravatar, cx| avatars::toggle(cx));
         cx.bind_keys(input::key_bindings());
@@ -95,11 +98,14 @@ fn main() {
             KeyBinding::new(sec!("1"), ShowChanges, None),
             KeyBinding::new(sec!(","), OpenSettings, None),
             KeyBinding::new("escape", CloseSettings, Some("Settings")),
+            // Esc that no view inside used (e.g. the notice list is open).
+            KeyBinding::new("escape", CloseSettings, Some("Workspace")),
             KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
             KeyBinding::new("ctrl-`", ToggleTerminal, None),
             // ⌃` becomes ⌃₩ with the Korean input source, so also bind ⌘J.
             KeyBinding::new(sec!("j"), ToggleTerminal, None),
             KeyBinding::new(sec!("c"), CopyText, Some("RepoView")),
+            KeyBinding::new(sec!("c"), CopyText, Some("Picker")),
             KeyBinding::new(sec!("2"), ShowCommits, None),
             KeyBinding::new("up", SelectPrev, Some("RepoView")),
             KeyBinding::new("down", SelectNext, Some("RepoView")),

@@ -20,7 +20,7 @@ const PR_REFRESH: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub(super) struct RemoteState {
     net: Option<NetOp>,
-    remotes: Vec<Remote>,
+    pub(super) remotes: Vec<Remote>,
     /// `gh` is installed and a remote is on github.com.
     gh: bool,
     /// Open PRs by head branch; `None` = unknown (not asked yet or `gh` failed).
@@ -43,7 +43,7 @@ struct NetOp {
 struct ChooseRemote {
     branch: String,
     force: bool,
-    remotes: Vec<String>,
+    pub(super) remotes: Vec<String>,
 }
 
 enum PromptAction {
@@ -420,12 +420,19 @@ impl RepoView {
         if self.repo.is_none() {
             return list;
         }
-        let collapsed = self.collapsed.contains("remotes");
+        let filtering = !self.agents_filter_empty(cx);
+        if filtering && !self.remote.remotes.iter().any(|r| self.sidebar_matches(&[&r.name, &r.url], cx)) {
+            return list;
+        }
+        let collapsed = self.collapsed.contains("remotes") && !filtering;
         list = list.child(section_header("remotes", "원격 저장소", self.remote.remotes.len(), collapsed, cx));
         if collapsed {
             return list;
         }
         for (i, r) in self.remote.remotes.iter().enumerate() {
+            if !self.sidebar_matches(&[&r.name, &r.url], cx) {
+                continue;
+            }
             let name = r.name.clone();
             list = list.child(
                 side_row(SharedString::from(format!("remote-repo-{i}")))
@@ -446,6 +453,9 @@ impl RepoView {
                     ),
             );
         }
+        if filtering {
+            return list;
+        }
         list.child(
             side_row("remote-add".into())
                 .text_color(theme::text_muted())
@@ -457,8 +467,24 @@ impl RepoView {
     }
 
     /// Remote picker and remote add/rename dialogs.
+    /// Esc / close: drop the remote picker or the remote name/url dialog.
+    pub(super) fn close_remote_dialog(&mut self) -> bool {
+        self.remote.choose.take().is_some() | self.remote.prompt.take().is_some()
+    }
+
     pub(super) fn render_remote_overlays(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let dialog = if let Some(c) = &self.remote.choose {
+        let close = self.modal_close(cx, |this, window, cx| {
+            this.remote.choose = None;
+            this.remote.prompt = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        let cancel = close.clone();
+        let cancel_button = move |id: &'static str| {
+            let cancel = cancel.clone();
+            crate::modal::button(id, "취소", false, move |_, w, cx| cancel(w, cx))
+        };
+        if let Some(c) = &self.remote.choose {
             let mut buttons = div().flex().flex_col().gap_1();
             for (i, r) in c.remotes.iter().enumerate() {
                 let url = self.remote.remotes.iter().find(|x| &x.name == r).map(|x| x.url.clone()).unwrap_or_default();
@@ -491,69 +517,38 @@ impl RepoView {
                         })),
                 );
             }
-            div()
-                .child(div().font_weight(FontWeight::MEDIUM).child(format!("'{}'을(를) 어느 원격에 올릴까요?", c.branch)))
-                .child(div().text_xs().text_color(theme::text_muted()).child("이 브랜치는 아직 연결된 원격 브랜치가 없습니다. 고른 원격에 같은 이름으로 만들고 연결합니다."))
-                .child(buttons)
-                .child(div().flex().justify_end().child(small_button("choose-cancel".into(), "취소", false, cx.listener(|this, _, _, cx| {
-                    this.remote.choose = None;
-                    cx.notify();
-                }))))
-        } else if let Some(p) = &self.remote.prompt {
-            let title = match &p.action {
-                PromptAction::Add => "원격 추가".to_string(),
-                PromptAction::Rename { old } => format!("원격 '{old}' 이름 바꾸기"),
-                PromptAction::SetUrl { name } => format!("원격 '{name}' 주소 바꾸기"),
-            };
-            div()
-                .child(div().font_weight(FontWeight::MEDIUM).child(title))
-                .children(p.name.clone().map(|i| div().flex().flex_col().gap_1().child(div().text_xs().text_color(theme::text_muted()).child("이름")).child(i)))
-                .children(p.url.clone().map(|i| div().flex().flex_col().gap_1().child(div().text_xs().text_color(theme::text_muted()).child("주소")).child(i)))
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(small_button("remote-prompt-cancel".into(), "취소", false, cx.listener(|this, _, window, cx| {
-                            this.remote.prompt = None;
-                            window.focus(&this.focus, cx);
-                            cx.notify();
-                        })))
-                        .child(
-                            div()
-                                .id("remote-prompt-ok")
-                                .px_3()
-                                .py(px(2.))
-                                .rounded_sm()
-                                .text_xs()
-                                .text_color(theme::on_accent())
-                                .bg(theme::accent())
-                                .cursor_pointer()
-                                .hover(|s| s.opacity(0.9))
-                                .child("확인")
-                                .on_click(cx.listener(|this, _, window, cx| this.submit_remote_prompt(window, cx))),
-                        ),
-                )
-        } else {
-            return None;
+            return Some(
+                crate::modal::Modal::dialog("remote-choose", format!("'{}'을(를) 어느 원격에 올릴까요?", c.branch), 440., buttons, close)
+                    .subtitle("이 브랜치는 아직 연결된 원격 브랜치가 없습니다. 고른 원격에 같은 이름으로 만들고 연결합니다.")
+                    .footer(cancel_button("choose-cancel"))
+                    .render(),
+            );
+        }
+        let p = self.remote.prompt.as_ref()?;
+        let title = match &p.action {
+            PromptAction::Add => "원격 추가".to_string(),
+            PromptAction::Rename { old } => format!("원격 '{old}' 이름 바꾸기"),
+            PromptAction::SetUrl { name } => format!("원격 '{name}' 주소 바꾸기"),
         };
-        let card = dialog
-            .id("remote-dialog")
-            .w(px(420.))
-            .p_4()
+        let field = |label: &'static str, input: Entity<TextInput>| {
+            div().flex().flex_col().gap_1().child(div().text_xs().text_color(theme::text_muted()).child(label)).child(input)
+        };
+        let body = div()
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::bg())
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            .children(p.name.clone().map(|i| field("이름", i)))
+            .children(p.url.clone().map(|i| field("주소", i)));
         Some(
-            gpui::deferred(div().absolute().inset_0().flex().justify_center().pt(px(120.)).bg(theme::overlay_strong()).child(card))
-                .with_priority(1)
-                .into_any_element(),
+            crate::modal::Modal::dialog("remote-prompt", title, 440., body, close)
+                .footer(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(cancel_button("remote-prompt-cancel"))
+                        .child(crate::modal::button("remote-prompt-ok", "확인", true, cx.listener(|this, _, window, cx| this.submit_remote_prompt(window, cx)))),
+                )
+                .render(),
         )
     }
 }

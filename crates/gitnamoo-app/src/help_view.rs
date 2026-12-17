@@ -56,42 +56,6 @@ pub fn keys_for(action: &str, cx: &App) -> Vec<String> {
     out
 }
 
-/// The "도움말" button at the right end of a repository's toolbar.
-pub fn toolbar_button() -> impl IntoElement {
-    div()
-        .id("help-button")
-        .relative()
-        .ml_1()
-        .h(px(30.))
-        .px(px(8.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .rounded_md()
-        .text_sm()
-        .text_color(theme::text_soft())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::hover()))
-        .tooltip(|_, cx| crate::view::tooltip(if cfg!(target_os = "macos") { "도움말 (⌘/ 또는 F1)" } else { "도움말 (Ctrl+/ 또는 F1)" }, cx))
-        .child(
-            div()
-                .size(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .border_1()
-                .border_color(theme::text_soft())
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child("?"),
-        )
-        .child("도움말")
-        .child(crate::tour_view::anchor("help-button"))
-        .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowHelp), cx))
-}
-
 pub enum HelpEvent {
     Close,
     /// "이 화면 열기"
@@ -452,20 +416,7 @@ impl Render for HelpView {
                             .child(self.search.clone()),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("help-close")
-                            .size(px(28.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_color(theme::text_muted())
-                            .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
-                            .child("✕")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(HelpEvent::Close))),
-                    ),
+                    .child(crate::modal::close_icon("help-close", cx.listener(|_, _, _, cx| cx.emit(HelpEvent::Close)))),
             )
             .child(div().flex().flex_1().min_h_0().child(self.render_toc(cx)).child(self.render_body(cx)));
         div()

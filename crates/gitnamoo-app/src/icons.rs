@@ -22,6 +22,10 @@ pub const SETTINGS: &str = "icons/settings.svg";
 pub const OPEN_TAB: &str = "icons/open-tab.svg";
 pub const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
 pub const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
+pub const SEARCH: &str = "icons/search.svg";
+pub const CLOSE: &str = "icons/close.svg";
+pub const TAG: &str = "icons/tag.svg";
+pub const BELL: &str = "icons/bell.svg";
 
 const ALL: &[(&str, &[u8])] = &[
     (SETTINGS, include_bytes!("../assets/icons/settings.svg")),
@@ -42,6 +46,10 @@ const ALL: &[(&str, &[u8])] = &[
     (CLOUD, include_bytes!("../assets/icons/cloud.svg")),
     (CURRENT, include_bytes!("../assets/icons/current.svg")),
     (TERMINAL, include_bytes!("../assets/icons/terminal.svg")),
+    (SEARCH, include_bytes!("../assets/icons/search.svg")),
+    (CLOSE, include_bytes!("../assets/icons/close.svg")),
+    (TAG, include_bytes!("../assets/icons/tag.svg")),
+    (BELL, include_bytes!("../assets/icons/bell.svg")),
 ];
 
 pub struct Assets;

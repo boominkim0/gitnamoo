@@ -20,6 +20,8 @@ use gitnamoo_core::{CommitDetail, History, ObjectId, RefKind, RefLabel, Repo, da
 use crate::graph_paint;
 use crate::{help_content, help_view, tour_view};
 use crate::theme;
+use crate::notices;
+use crate::modal;
 use crate::recent;
 use crate::avatars;
 use crate::icons;
@@ -63,6 +65,9 @@ struct Loaded {
 }
 
 /// Widths (px) of the commit list columns; the description column takes the rest.
+
+/// Selection document of the branch name in the toolbar.
+const HEADER_DOC: Doc = Doc::Info(5000);
 #[derive(Clone, Copy)]
 struct Columns {
     /// `None` = fit the graph (capped) until the user drags it.
@@ -1052,87 +1057,31 @@ impl RepoView {
         }
         let log = p.log.clone();
         let show_log = p.show_log;
-        let card = div()
-            .id("problem")
-            .w(px(520.))
-            .max_h(px(560.))
-            .overflow_y_scroll()
-            .p_5()
+        let topic = help_content::topic_for_guide(g);
+        let link = |id: &'static str, label: &'static str| {
+            div().id(id).cursor_pointer().text_xs().text_color(theme::text_muted()).hover(|s| s.text_color(theme::text())).child(label)
+        };
+        let body = div()
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::bg())
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .size(px(22.))
-                            .rounded_full()
-                            .bg(theme::warn_bg())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(theme::warn_fg())
-                            .child("!"),
-                    )
-                    .child(div().font_weight(FontWeight::MEDIUM).child(g.title.clone())),
-            )
             .child(div().text_sm().text_color(theme::text_soft()).whitespace_normal().child(g.cause.clone()))
             .when(!g.steps.is_empty(), |d| {
-                d.child(div().text_xs().text_color(theme::text_muted()).child("이렇게 해보세요")).child(steps)
+                d.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child("이렇게 해보세요")).child(steps)
             })
-            .when(!g.fixes.is_empty(), |d| d.child(buttons))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .text_xs()
-                    .text_color(theme::text_muted())
-                    .child(
-                        div()
-                            .id("toggle-log")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme::text()))
-                            .child(if show_log { "▾ Git 로그 숨기기" } else { "▸ Git 로그 보기" })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(p) = this.problem.as_mut() {
-                                    p.show_log = !p.show_log;
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("copy-log")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme::text()))
-                            .child("로그 복사")
-                            .on_click(cx.listener(move |this, _, _, cx| this.copy(log.clone(), cx))),
-                    )
-                    .child({
-                        let topic = help_content::topic_for_guide(g);
-                        div()
-                            .id("problem-help")
-                            .cursor_pointer()
-                            .hover(|s| s.text_color(theme::text()))
-                            .child("자세히 보기")
-                            .on_click(move |_, window, cx| help_view::request(topic, window, cx))
-                    })
-                    .child(div().flex_1())
-                    .child(small_button("problem-close".into(), "닫기", false, cx.listener(|this, _, _, cx| {
-                        this.problem = None;
+                    .child(link("toggle-log", if show_log { "▾ Git 로그 숨기기" } else { "▸ Git 로그 보기" }).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(p) = this.problem.as_mut() {
+                            p.show_log = !p.show_log;
+                        }
                         cx.notify();
-                    }))),
+                    })))
+                    .child(link("copy-log", "로그 복사").on_click(cx.listener(move |this, _, _, cx| this.copy(log.clone(), cx))))
+                    .child(link("problem-help", "자세히 보기").on_click(move |_, window, cx| help_view::request(topic, window, cx))),
             )
             .when(show_log, |d| {
                 d.child(
@@ -1148,49 +1097,105 @@ impl RepoView {
                         .child(self.selectable(Doc::Info(3000), 0, p.log.clone(), cx)),
                 )
             });
-        Some(
-            gpui::deferred(
+        let title = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
                 div()
-                    .absolute()
-                    .inset_0()
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(theme::warn_bg())
                     .flex()
+                    .items_center()
                     .justify_center()
-                    .pt(px(100.))
-                    .bg(theme::overlay())
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                        this.problem = None;
-                        cx.notify();
-                    }))
-                    .child(card),
+                    .text_xs()
+                    .text_color(theme::warn_fg())
+                    .child("!"),
             )
-            .with_priority(2)
-            .into_any_element(),
-        )
+            .child(div().min_w_0().whitespace_normal().child(g.title.clone()));
+        let mut m = modal::Modal::dialog("problem", title, 520., body, self.modal_close(cx, |this, _, cx| {
+            this.problem = None;
+            cx.notify();
+        }));
+        if !g.fixes.is_empty() {
+            m = m.footer(buttons);
+        }
+        Some(m.render())
+    }
+
+    /// A modal's close callback that runs `f` on this view.
+    pub(super) fn modal_close(&self, cx: &Context<Self>, f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> modal::OnClose {
+        let view = cx.entity().downgrade();
+        std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| f(this, window, cx)).ok();
+        })
+    }
+
+    /// Esc: close the dialog on top, if any. Returns false when none is open.
+    pub(super) fn close_top_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.problem.take().is_some() {
+        } else if self.name_prompt.take().is_some() {
+        } else if self.hx.tag_prompt.take().is_some() {
+        } else if self.close_remote_dialog() {
+        } else {
+            return false;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+        true
     }
 
     // --------------------------------------------------------------- rendering
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let branch = match (&self.head_branch, self.history.as_ref().and_then(|h| h.head_row)) {
+    /// Messages and errors set by operations become toasts (and entries in the bell list).
+    fn flush_notices(&mut self, cx: &mut Context<Self>) {
+        let mut out = Vec::new();
+        if let Some(e) = self.error.take() {
+            out.push((notices::Kind::Error, e));
+        }
+        if let Some(m) = self.message.take() {
+            out.push((notices::Kind::Info, m));
+        }
+        if out.is_empty() {
+            return;
+        }
+        let source: Option<SharedString> = self.repo.as_ref().and_then(|r| r.workdir().file_name()).map(|n| n.to_string_lossy().into_owned().into());
+        cx.defer(move |cx| {
+            for (kind, text) in out {
+                notices::push(kind, text, source.clone(), cx);
+            }
+        });
+    }
+
+    /// Toasts that belong to this tab (progress of a running operation, undo), for the
+    /// workspace's toast stack at the top centre.
+    pub fn render_tab_toasts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if let Some(net) = self.render_net_status(cx) {
+            out.push(notices::card("toast-progress").pr_3().child(net).into_any_element());
+        } else if let Some(b) = &self.busy {
+            out.push(notices::card("toast-progress").pr_3().text_color(theme::text_muted()).child(b.clone()).into_any_element());
+        }
+        out.extend(self.render_undo_toast(cx));
+        out
+    }
+
+    /// The checked-out branch, or `HEAD (abc1234)` when detached.
+    fn branch_label(&self) -> String {
+        match (&self.head_branch, self.history.as_ref().and_then(|h| h.head_row)) {
             (Some(b), _) => b.clone(),
             (None, Some(row)) => {
                 let id = self.history.as_ref().map(|h| h.ids[row as usize]).unwrap();
                 format!("HEAD ({})", id.to_hex_with_len(7))
             }
             (None, None) => "—".into(),
-        };
+        }
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (ahead, behind) = self.ahead_behind.unwrap_or((0, 0));
-        let status: AnyElement = if let Some(e) = &self.error {
-            div().text_color(theme::warn_fg()).truncate().child(e.clone()).into_any_element()
-        } else if let Some(net) = self.render_net_status(cx) {
-            net
-        } else if let Some(b) = &self.busy {
-            div().text_color(theme::text_muted()).child(b.clone()).into_any_element()
-        } else if let Some(m) = &self.message {
-            div().text_color(theme::text_muted()).child(m.clone()).into_any_element()
-        } else {
-            div().into_any_element()
-        };
         let busy = self.busy.is_some();
         div()
             .flex()
@@ -1221,16 +1226,41 @@ impl RepoView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
                     .pr_3()
                     .mr_2()
-                    .max_w(px(320.))
                     .border_r_1()
                     .border_color(theme::border())
-                    .child(div().font_weight(FontWeight::MEDIUM).truncate().child(branch))
-                    .when(self.ahead_behind.is_none() && self.head_branch.is_some(), |d| {
-                        d.child(div().text_xs().text_color(theme::text_muted()).child("업스트림 없음"))
-                    }),
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.))
+                            .p(px(2.))
+                            .rounded_md()
+                            .bg(theme::sidebar_bg())
+                            .border_1()
+                            .border_color(theme::border())
+                            .child(mode_tab(
+                                "mode-changes",
+                                icons::CHANGES,
+                                "작업사항",
+                                (self.changes > 0).then_some(self.changes),
+                                self.mode == Mode::Changes,
+                                if cfg!(target_os = "macos") { "작업사항 (⌘1)" } else { "작업사항 (Ctrl+1)" },
+                                cx.listener(|this, _, w, cx| this.show_changes(&ShowChanges, w, cx)),
+                            ))
+                            .child(mode_tab(
+                                "mode-commits",
+                                icons::COMMITS,
+                                "커밋들",
+                                None,
+                                self.mode == Mode::Commits,
+                                if cfg!(target_os = "macos") { "커밋들 (⌘2)" } else { "커밋들 (Ctrl+2)" },
+                                cx.listener(|this, _, w, cx| this.show_commits(&ShowCommits, w, cx)),
+                            ))
+                            .child(tour_view::anchor("nav")),
+                    ),
             )
             .child(
                 div()
@@ -1244,18 +1274,31 @@ impl RepoView {
                     .child(toolbar_button("stash", icons::STASH, "임시저장", "Stash", None, busy, cx.listener(|this, _, w, cx| this.stash(&Stash, w, cx))))
                     .child(tour_view::anchor("sync-buttons")),
             )
-            .child(
+            .child(div().flex_1())
+            .child({
+                let open = self.reflog_open();
                 div()
+                    .id("toggle-reflog")
                     .relative()
-                    .child(toolbar_button("reflog", icons::LIST, "작업 기록", "Reflog", None, false, cx.listener(|this, _, w, cx| this.show_reflog(&history_search::ShowReflog, w, cx))))
-                    .child(tour_view::anchor("history-tools")),
-            )
-            .child(div().flex_1().min_w_0().flex().justify_end().text_sm().child(status))
+                    .h(px(30.))
+                    .px_2()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(open, |d| d.bg(theme::selection()))
+                    .hover(|s| s.bg(theme::hover()))
+                    .tooltip(|_, cx| tooltip("작업 기록 (Reflog)", cx))
+                    .child(icon(icons::LIST, if open { theme::accent() } else { theme::text() }))
+                    .child(tour_view::anchor("history-tools"))
+                    .on_click(cx.listener(|this, _, w, cx| this.show_reflog(&history_search::ShowReflog, w, cx)))
+            })
             .child(
                 div()
                     .id("toggle-terminal")
                     .relative()
-                    .ml_2()
+                    .ml_1()
                     .h(px(30.))
                     .px_2p5()
                     .flex_shrink_0()
@@ -1272,7 +1315,6 @@ impl RepoView {
                     .child(tour_view::anchor("terminal-button"))
                     .on_click(cx.listener(|this, _, w, cx| this.toggle_terminal(&ToggleTerminal, w, cx))),
             )
-            .child(help_view::toolbar_button())
     }
 
     // ------------------------------------------------------------------ layout
@@ -1689,21 +1731,10 @@ impl RepoView {
             NameAction::RenameStash { entry, .. } => format!("{} · {}", entry.name, entry.message),
         };
         let checkout = p.checkout;
-        let dialog = div()
-            .id("name-dialog")
-            .w(px(380.))
-            .p_4()
+        let body = div()
             .flex()
             .flex_col()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::bg())
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().font_weight(FontWeight::MEDIUM).child(p.title.clone()))
-            .child(div().text_xs().text_color(theme::text_muted()).child(start))
             .child(p.input.clone())
             .when(is_new, |d| {
                 d.child(
@@ -1736,45 +1767,24 @@ impl RepoView {
                             cx.notify();
                         })),
                 )
-            })
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(small_button("name-cancel".into(), "취소", false, cx.listener(|this, _, window, cx| {
-                        this.name_prompt = None;
-                        window.focus(&this.focus, cx);
-                        cx.notify();
-                    })))
-                    .child(
-                        div()
-                            .id("name-ok")
-                            .px_3()
-                            .py(px(2.))
-                            .rounded_sm()
-                            .text_xs()
-                            .text_color(theme::on_accent())
-                            .bg(theme::accent())
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .child("확인")
-                            .on_click(cx.listener(|this, _, window, cx| this.submit_name(window, cx))),
-                    ),
-            );
+            });
+        let close = self.modal_close(cx, |this, window, cx| {
+            this.name_prompt = None;
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+        let cancel = close.clone();
         Some(
-            gpui::deferred(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .justify_center()
-                    .pt(px(120.))
-                    .bg(theme::overlay_strong())
-                    .child(dialog),
-            )
-            .with_priority(1)
-            .into_any_element(),
+            modal::Modal::dialog("name-dialog", p.title.clone(), 400., body, close)
+                .subtitle(start)
+                .footer(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(modal::button("name-cancel", "취소", false, move |_, w, cx| cancel(w, cx)))
+                        .child(modal::button("name-ok", "확인", true, cx.listener(|this, _, window, cx| this.submit_name(window, cx)))),
+                )
+                .render(),
         )
     }
 
@@ -1784,6 +1794,10 @@ impl RepoView {
         let Some(workdir) = self.repo.as_ref().map(|r| r.workdir().to_path_buf()) else { return };
         self.terminal_open = !self.terminal_open;
         if self.terminal_open {
+            // One panel on the right at a time.
+            if self.reflog_open() {
+                self.hx.panel = None;
+            }
             let panel = self.terminal.get_or_insert_with(|| cx.new(|cx| TerminalPanel::new(workdir, window, cx))).clone();
             panel.update(cx, |p, cx| p.focus_active(window, cx));
         } else {
@@ -1807,7 +1821,7 @@ impl RepoView {
 
     fn copy_text(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
         let text = match self.mode {
-            Mode::Changes => self.changes_view.read(cx).selected_text(),
+            Mode::Changes => self.changes_view.read(cx).selected_text().or_else(|| self.selection.selected_text()),
             _ => self.selection.selected_text().or_else(|| self.code_view.read(cx).selected_text()),
         };
         if let Some(t) = text {
@@ -1942,48 +1956,31 @@ impl RepoView {
             .text_size(px(13.))
             .text_color(theme::text_soft());
 
-        let nav = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(nav_button(
-                "nav-changes",
-                icons::CHANGES,
-                "작업사항",
-                (self.changes > 0).then_some(self.changes),
-                self.mode == Mode::Changes,
-                cx.listener(|this, _, w, cx| this.show_changes(&ShowChanges, w, cx)),
-            ))
-            .child(nav_button(
-                "nav-commits",
-                icons::COMMITS,
-                "커밋들",
-                None,
-                self.mode == Mode::Commits,
-                cx.listener(|this, _, w, cx| this.show_commits(&ShowCommits, w, cx)),
-            ))
-            .child(tour_view::anchor("nav"));
         list = list
-            .child(nav)
-            .child(div().mx(px(SIDE_PAD)).mt(px(10.)).mb(px(2.)).h(px(1.)).flex_shrink_0().bg(theme::border()))
-            .child(self.render_branch_filter());
+            .child(self.render_current_branch(cx))
+            .when(self.agents.filter_open, |d| d.child(self.render_branch_filter(cx)));
+        let filtering = !self.agents_filter_empty(cx);
+        if filtering && self.sidebar_match_count(cx) == 0 {
+            list = list.child(
+                div().px(px(SIDE_PAD)).py(px(12.)).text_size(px(12.)).text_color(theme::text_dim()).child("일치하는 항목이 없습니다"),
+            );
+        }
 
         for (kind, key, title) in
             [(RefKind::Local, "local", "브랜치"), (RefKind::Remote, "remote", "원격 브랜치"), (RefKind::Tag, "tag", "태그")]
         {
             let items: Vec<&RefLabel> = self.refs.iter().filter(|r| r.kind == kind).collect();
-            if items.is_empty() {
+            if items.is_empty() || (filtering && !items.iter().any(|r| self.sidebar_matches(&[&r.name], cx))) {
                 continue;
             }
-            let collapsed = self.collapsed.contains(key);
+            let collapsed = self.collapsed.contains(key) && !filtering;
             // Local branches are one block so the tour can point at them.
             let mut block = div().id(SharedString::from(format!("refs-{key}"))).relative().flex().flex_col().gap(px(2.));
             block = block.child(section_header(key, title, items.len(), collapsed, cx));
             if kind == RefKind::Local {
                 block = block.child(tour_view::anchor("branches"));
             }
-            if collapsed && self.agents_filter_empty(cx) {
+            if collapsed {
                 list = list.child(block);
                 continue;
             }
@@ -1995,12 +1992,16 @@ impl RepoView {
         list = self.render_worktrees(list, cx);
         list = self.render_submodules(list, cx);
 
-        let stash_collapsed = self.collapsed.contains("stash");
-        if !self.stashes.is_empty() {
+        let stash_collapsed = self.collapsed.contains("stash") && !filtering;
+        let stash_shown = !self.stashes.is_empty() && (!filtering || self.stashes.iter().any(|st| self.sidebar_matches(&[&st.message], cx)));
+        if stash_shown {
             list = list.child(section_header("stash", "임시저장", self.stashes.len(), stash_collapsed, cx));
         }
-        if !self.stashes.is_empty() && !stash_collapsed {
+        if stash_shown && !stash_collapsed {
             for (i, st) in self.stashes.iter().enumerate() {
+                if !self.sidebar_matches(&[&st.message], cx) {
+                    continue;
+                }
                 let active = self.mode == Mode::Stash(i);
                 list = list.child(
                     side_row(SharedString::from(format!("stash-{i}")))
@@ -2025,6 +2026,69 @@ impl RepoView {
             .child(scrollbar::Scrollbar::vertical("sidebar-sb", self.sidebar_scroll.clone()))
     }
 
+    /// Top of the sidebar: the checked-out branch (selectable) and how it stands against its upstream.
+    fn render_current_branch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let detached = self.head_branch.is_none();
+        let (status, warn): (String, bool) = match (self.ahead_behind, detached) {
+            (_, true) => ("브랜치가 아닌 커밋을 보고 있습니다".into(), true),
+            (None, false) => ("업스트림 없음 · 올리면 원격에 연결됩니다".into(), false),
+            (Some((0, 0)), false) => ("원격과 같습니다".into(), false),
+            (Some((a, b)), false) => {
+                let mut parts = Vec::new();
+                if b > 0 {
+                    parts.push(format!("받을 커밋 {b}"));
+                }
+                if a > 0 {
+                    parts.push(format!("올릴 커밋 {a}"));
+                }
+                (parts.join(" · "), false)
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(3.))
+            .px(px(SIDE_PAD))
+            .py(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child("현재 브랜치"))
+                    .child(self.branch_search_button(cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(SIDE_GAP))
+                    .min_w_0()
+                    .child(svg().path(icons::BRANCH).size(px(14.)).flex_shrink_0().text_color(theme::accent()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .truncate()
+                            // A selection here replaces one in the changes screen, so ⌘C copies this.
+                            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                                this.changes_view.update(cx, |c, cx| c.clear_selection(cx));
+                            }))
+                            .child(self.selectable(HEADER_DOC, 0, self.branch_label(), cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .pl(px(14. + SIDE_GAP))
+                    .text_size(px(11.))
+                    .text_color(if warn { theme::warn_fg() } else { theme::text_muted() })
+                    .truncate()
+                    .child(status),
+            )
+    }
+
     fn render_commits(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(history) = self.history.clone() else {
             return div().flex_1().into_any_element();
@@ -2035,24 +2099,6 @@ impl RepoView {
         let count = history.len();
         let cols = self.cols;
         let graph_w = self.graph_width();
-
-        let header = div()
-            .flex()
-            .h(px(26.))
-            .items_center()
-            .pl_2()
-            .pr(px(8.))
-            .gap_2()
-            .text_xs()
-            .text_color(theme::text_muted())
-            .bg(theme::sidebar_bg())
-            .border_b_1()
-            .border_color(theme::border())
-            .child(header_cell(Col::Graph, graph_w, "", true, cx))
-            .child(div().flex_1().min_w_0().truncate().child(format!("설명 ({count}개 커밋)")))
-            .child(header_cell(Col::Author, cols.author, "작성자", false, cx))
-            .child(header_cell(Col::Date, cols.date, "날짜", false, cx))
-            .child(header_cell(Col::Sha, cols.sha, "커밋", false, cx));
 
         let list = uniform_list(
             "commits",
@@ -2110,13 +2156,22 @@ impl RepoView {
         .flex_1()
         .h_full();
 
+        // Column splitters sit in the gaps between the row's columns (px_2 + gap_2 = 8px each).
+        let (pad, gap) = (8.0, 8.0);
+        let right_of_sha = pad + cols.sha;
+        let right_of_date = right_of_sha + gap + cols.date;
+        let right_of_author = right_of_date + gap + cols.author;
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(header)
             .child(scrollbar::with_vertical("commit-sb", list, scrollbar::base(&self.commit_scroll)))
+            .child(column_splitter(Col::Graph, ColEdge::Left(pad + graph_w), gap, cx))
+            .child(column_splitter(Col::Author, ColEdge::Right(right_of_author), gap, cx))
+            .child(column_splitter(Col::Date, ColEdge::Right(right_of_date), gap, cx))
+            .child(column_splitter(Col::Sha, ColEdge::Right(right_of_sha), gap, cx))
             .into_any_element()
     }
 
@@ -2334,13 +2389,22 @@ impl RepoView {
                     .on_click(cx.listener(move |this, _, _, _| this.commit_scroll.scroll_to_item(r, ScrollStrategy::Center))),
             );
         }
+        // Drag the top edge to resize, like the single-commit inspector.
+        let resize = splitter(
+            "multi-resize",
+            false,
+            true,
+            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.drag = Some(Drag::Inspector { start_y: f32::from(ev.position.y), start_h: this.inspector_h });
+                cx.stop_propagation();
+            }),
+        );
         div()
             .flex()
             .flex_col()
             .h(px(self.inspector_h))
             .flex_shrink_0()
-            .border_t_1()
-            .border_color(theme::border())
+            .child(resize)
             .child(header)
             .child(actions)
             .child(scrollbar::with_vertical("multi-sb", list, self.multi_scroll.clone()))
@@ -2712,64 +2776,96 @@ fn chip_el(c: &Chip) -> impl IntoElement {
 }
 
 /// A header cell with a drag handle: on the right edge for the graph, on the left edge otherwise.
-fn header_cell(col: Col, width: f32, label: &'static str, handle_right: bool, cx: &mut Context<RepoView>) -> impl IntoElement {
+/// Where a column splitter sits: distance of its gap from the list's left or right edge.
+#[derive(Clone, Copy)]
+enum ColEdge {
+    Left(f32),
+    Right(f32),
+}
+
+/// A full-height splitter in the gap between two commit-list columns.
+fn column_splitter(col: Col, edge: ColEdge, gap: f32, cx: &mut Context<RepoView>) -> impl IntoElement {
     let id = match col {
         Col::Graph => "col-graph",
         Col::Author => "col-author",
         Col::Date => "col-date",
         Col::Sha => "col-sha",
     };
-    let handle = div()
+    div()
         .id(id)
         .absolute()
         .top_0()
         .bottom_0()
-        .w(px(9.))
-        .when(handle_right, |d| d.right(px(-9.)))
-        .when(!handle_right, |d| d.left(px(-9.)))
+        .w(px(gap))
+        .map(|d| match edge {
+            ColEdge::Left(x) => d.left(px(x)),
+            ColEdge::Right(x) => d.right(px(x)),
+        })
         .flex()
-        .items_center()
         .justify_center()
         .cursor(CursorStyle::ResizeLeftRight)
-        .child(div().w(px(1.)).h(px(14.)).bg(theme::border()))
-        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.start_column_drag(col, ev, cx)));
-    div()
-        .relative()
-        .w(px(width))
-        .h_full()
-        .flex()
-        .items_center()
-        .flex_shrink_0()
-        .child(div().truncate().child(label))
-        .child(handle)
+        .child(div().w(px(1.)).h_full().bg(gpui::Hsla::from(theme::border()).opacity(0.6)))
+        .hover(|s| s.bg(gpui::Hsla::from(theme::accent()).opacity(0.3)))
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.start_column_drag(col, ev, cx)))
 }
 
 fn section_header(key: &'static str, title: &'static str, count: usize, collapsed: bool, cx: &mut Context<RepoView>) -> impl IntoElement {
+    section_header_with(key, title, count, collapsed, None, cx)
+}
+
+/// A section header with an optional button at its right end.
+fn section_header_with(
+    key: &'static str,
+    title: &'static str,
+    count: usize,
+    collapsed: bool,
+    extra: Option<AnyElement>,
+    cx: &mut Context<RepoView>,
+) -> impl IntoElement {
+    // Sections are set apart from their rows: space above, a small bold title,
+    // a count pill, and the open/closed chevron at the right end.
     div()
-        .id(SharedString::from(format!("section-{key}")))
         .flex()
+        .flex_col()
         .flex_shrink_0()
-        .items_center()
-        .gap(px(SIDE_GAP))
-        .px(px(SIDE_PAD))
-        .pt(px(14.))
-        .pb(px(4.))
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::text_muted())
-        .cursor_pointer()
-        .hover(|s| s.text_color(theme::text()))
+        .pt(px(12.))
         .child(
-            svg()
-                .path(if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN })
-                .size(px(10.))
-                .flex_shrink_0()
-                .mx(px(3.))
-                .text_color(theme::text_dim()),
+            div()
+                .id(SharedString::from(format!("section-{key}")))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(24.))
+                .px(px(SIDE_PAD))
+                .rounded(px(6.))
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme::text_muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+                .tooltip(move |_, cx| tooltip(if collapsed { "펼치기" } else { "접기" }, cx))
+                .child(title)
+                .child(
+                    div()
+                        .px(px(5.))
+                        .rounded_full()
+                        .bg(theme::hover())
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::text_muted())
+                        .child(count.to_string()),
+                )
+                .child(div().flex_1())
+                .children(extra)
+                .child(
+                    svg()
+                        .path(if collapsed { icons::CHEVRON_RIGHT } else { icons::CHEVRON_DOWN })
+                        .size(px(11.))
+                        .flex_shrink_0()
+                        .text_color(theme::text_dim()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(key, cx))),
         )
-        .child(title)
-        .child(div().font_weight(FontWeight::NORMAL).text_color(theme::text_dim()).child(count.to_string()))
-        .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(key, cx)))
 }
 
 /// Sidebar geometry: the list is inset from the edges, every row pads its content
@@ -2800,20 +2896,32 @@ fn stash_title(message: &str) -> String {
     }
 }
 
-fn nav_button(
+/// One side of the 작업사항 / 커밋들 switch in the toolbar.
+#[allow(clippy::too_many_arguments)]
+fn mode_tab(
     id: &'static str,
     icon_path: &'static str,
     label: &'static str,
     badge: Option<usize>,
     active: bool,
+    tip: &'static str,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    side_row(id.into())
-        .h(px(30.))
+    div()
+        .id(id)
+        .h(px(26.))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .rounded(px(5.))
+        .text_sm()
+        .cursor_pointer()
         .when(active, |d| d.bg(theme::selection()).font_weight(FontWeight::MEDIUM).text_color(theme::text()))
-        .when(!active, |d| d.hover(|s| s.bg(theme::hover())))
+        .when(!active, |d| d.text_color(theme::text_soft()).hover(|s| s.bg(theme::hover())))
+        .tooltip(move |_, cx| tooltip(tip, cx))
         .child(icon(icon_path, if active { theme::accent() } else { theme::text_soft() }))
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(div().whitespace_nowrap().child(label))
         .when_some(badge, |d, n| {
             d.child(
                 div()
@@ -2873,6 +2981,8 @@ impl Render for Tooltip {
         div()
             .px_2()
             .py_1()
+            .max_w(px(300.))
+            .whitespace_normal()
             .rounded_md()
             .bg(theme::text())
             .text_xs()
@@ -3061,6 +3171,7 @@ impl Render for RepoView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Layouts are re-registered by every selectable text drawn this frame.
         self.selection.begin_frame();
+        self.flush_notices(cx);
         let main = div().relative().flex().flex_col().flex_1().min_w_0().h_full().child(tour_view::anchor("main"));
         let main = match self.mode {
             Mode::Changes => main.child(self.changes_view.clone()),
@@ -3135,6 +3246,18 @@ impl Render for RepoView {
                         ))
                     })
                     .child(main)
+                    .when_some(self.render_reflog_sidebar(cx), |d, panel| {
+                        d.child(splitter(
+                            "reflog-resize",
+                            true,
+                            true,
+                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.drag = Some(Drag::Terminal { start_x: f32::from(ev.position.x), start_w: this.terminal_w });
+                            }),
+                        ))
+                        .child(div().w(px(self.terminal_w)).flex_shrink_0().h_full().child(panel))
+                    })
                     .when_some(self.terminal.clone().filter(|_| self.terminal_open), |d, panel| {
                         d.child(splitter(
                             "terminal-resize",
@@ -3154,7 +3277,6 @@ impl Render for RepoView {
             .children(self.render_history_panel(cx))
             .children(self.render_rebase_panel(cx))
             .children(self.render_tag_prompt(cx))
-            .children(self.render_undo_toast(cx))
             .children(self.render_problem(cx))
     }
 }
