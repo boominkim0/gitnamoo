@@ -105,6 +105,9 @@ pub struct ChangesView {
     /// Diff rows picked in the gutter for "선택한 줄 준비/취소".
     picked_rows: BTreeSet<usize>,
     row_anchor: Option<usize>,
+    /// The hunk whose "구간 준비/취소" (false) or "구간 버리기" (true) is under the
+    /// mouse: its rows are tinted so it is clear which part the button acts on.
+    pub(super) hunk_hover: Option<(usize, bool)>,
     /// "마지막 커밋 고치기" is on.
     amend: bool,
     /// The last commit is already on a remote branch.
@@ -165,6 +168,7 @@ impl ChangesView {
             targets: Arc::from([]),
             picked_rows: BTreeSet::new(),
             row_anchor: None,
+            hunk_hover: None,
             amend: false,
             amend_pushed: false,
             amend_saved: None,
@@ -175,6 +179,12 @@ impl ChangesView {
 
     pub fn selected_text(&self) -> Option<String> {
         self.selection.selected_text()
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        if self.selection.clear() {
+            cx.notify();
+        }
     }
 
     pub fn set_workdir(&mut self, workdir: PathBuf, cx: &mut Context<Self>) {
@@ -202,6 +212,7 @@ impl ChangesView {
             self.picked_rows.clear();
             self.row_anchor = None;
         }
+        self.hunk_hover = None;
         self.conflict_doc = None;
         self.images = None;
         self.diff = Arc::new(diff);
@@ -489,6 +500,43 @@ impl ChangesView {
     }
 
     /// Stage (from the unstaged list) or unstage (from the staged list) `paths`.
+    /// "버리기": ask, then throw away the unstaged changes under `paths`.
+    fn confirm_discard(&mut self, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.is_empty() || self.busy {
+            return;
+        }
+        let untracked = self
+            .entries
+            .iter()
+            .any(|e| e.unstaged == Some(cli::ChangeKind::Untracked) && paths.iter().any(|p| e.path == *p || e.path.starts_with(&format!("{}/", p.trim_end_matches('/')))));
+        let title = match paths.as_slice() {
+            [one] => format!("'{one}'의 변경을 버릴까요?"),
+            many => format!("선택한 {}개 항목의 변경을 버릴까요?", many.len()),
+        };
+        let detail = if untracked {
+            "준비 안 된 변경이 마지막으로 준비하거나 커밋한 상태로 돌아가고, 새로 만든 파일은 지워집니다. 되돌릴 수 없습니다."
+        } else {
+            "준비 안 된 변경이 마지막으로 준비하거나 커밋한 상태로 돌아갑니다. 되돌릴 수 없습니다."
+        };
+        let answer = window.prompt(gpui::PromptLevel::Warning, &title, Some(detail), &["버리기", "취소"], cx);
+        let window_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            window_handle
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.pick = None;
+                        this.run(move |wd| cli::discard(wd, &paths), false, window, cx);
+                    })
+                    .ok();
+                })
+                .ok();
+        })
+        .detach();
+    }
+
     fn stage_paths(&mut self, staged: bool, paths: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if staged {
             self.run(move |wd| cli::unstage(wd, &paths), false, window, cx);
@@ -585,6 +633,21 @@ impl ChangesView {
                     .child(div().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_muted()).child(title))
                     .child(div().text_color(theme::text_dim()).child(count.to_string())),
             )
+            .when(picked.len() > 1 && !staged, |d| {
+                let paths = picked.clone();
+                d.child(danger_button(
+                    SharedString::from(format!("{list_id}-picked-discard")),
+                    format!("선택 항목 버리기 ({})", picked.len()),
+                    busy,
+                    cx.listener(move |this, _, window, cx| this.confirm_discard(paths.clone(), window, cx)),
+                )
+                .tooltip(|_, cx| {
+                    crate::view::tooltip(
+                        "선택한 파일들의 준비 안 된 변경을 버리고 마지막으로 준비하거나 커밋한 상태로 되돌립니다. 되돌릴 수 없습니다.",
+                        cx,
+                    )
+                }))
+            })
             .when(picked.len() > 1, |d| {
                 let label: SharedString =
                     format!("{} ({})", if staged { "선택 항목 취소" } else { "선택 항목 준비" }, picked.len()).into();
@@ -594,7 +657,17 @@ impl ChangesView {
                     label,
                     busy,
                     cx.listener(move |this, _, window, cx| this.stage_paths(staged, paths.clone(), window, cx)),
-                ))
+                )
+                .tooltip(move |_, cx| {
+                    crate::view::tooltip(
+                        if staged {
+                            "선택한 파일들을 준비됨에서 빼서 준비 안 됨으로 돌립니다. 파일 내용은 그대로입니다."
+                        } else {
+                            "선택한 파일들의 변경을 준비됨으로 올려 다음 커밋에 넣습니다."
+                        },
+                        cx,
+                    )
+                }))
             })
             .when(count > 0, |d| {
                 d.child(small_button(
@@ -608,7 +681,17 @@ impl ChangesView {
                             this.run(cli::stage_all, false, window, cx);
                         }
                     }),
-                ))
+                )
+                .tooltip(move |_, cx| {
+                    crate::view::tooltip(
+                        if staged {
+                            "준비됨의 모든 파일을 준비 안 됨으로 돌립니다. 파일 내용은 그대로입니다."
+                        } else {
+                            "준비 안 됨의 모든 변경을 준비됨으로 올려 다음 커밋에 넣습니다."
+                        },
+                        cx,
+                    )
+                }))
             })
             .when(!staged, |d| d.child(filetree::toggle("fv-changes", cx)));
 
@@ -653,10 +736,29 @@ impl ChangesView {
                                     )
                                     .child(svg().path(icons::FOLDER).size(px(14.)).flex_shrink_0().text_color(theme::text_muted()))
                                     .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                                    .when(!staged, |d| {
+                                        let dir = dir.clone();
+                                        d.child(hover_discard(
+                                            group.clone(),
+                                            SharedString::from(format!("dirdiscard-{row}")),
+                                            "이 폴더 안의 준비 안 된 변경을 모두 버리고 마지막으로 준비하거나 커밋한 상태로 되돌립니다. 새 파일은 지워지며 되돌릴 수 없습니다.",
+                                            false,
+                                            busy,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.confirm_discard(vec![dir.clone()], window, cx);
+                                            }),
+                                        ))
+                                    })
                                     .child(hover_button(
                                         group,
                                         SharedString::from(format!("dirbtn-{staged}-{row}")),
                                         if staged { "취소" } else { "준비" },
+                                        if staged {
+                                            "이 폴더의 변경을 준비됨에서 빼서 준비 안 됨으로 돌립니다. 파일 내용은 그대로입니다."
+                                        } else {
+                                            "이 폴더 안의 변경을 모두 준비됨으로 올려 다음 커밋에 넣습니다."
+                                        },
                                         false,
                                         busy,
                                         cx.listener(move |this, _, window, cx| {
@@ -680,6 +782,7 @@ impl ChangesView {
                                 let is_primary = is_sel && pick.as_ref().is_some_and(|p| p.primary == path);
                                 let p_click = path.clone();
                                 let p_btn = path.clone();
+                                let p_discard = path.clone();
                                 base.when(is_sel, |d| d.bg(theme::selection()))
                                     .when(!is_sel, |d| d.hover(|s| s.bg(theme::hover())))
                                     .when(is_primary, |d| d.border_color(theme::accent()))
@@ -702,10 +805,28 @@ impl ChangesView {
                                             .text_ellipsis_start()
                                             .child(name.clone()),
                                     )
+                                    .when(!staged, |d| {
+                                        d.child(hover_discard(
+                                            group.clone(),
+                                            SharedString::from(format!("discard-{row}")),
+                                            "이 파일의 준비 안 된 변경을 버리고 마지막으로 준비하거나 커밋한 상태로 되돌립니다. 새 파일은 지워지며 되돌릴 수 없습니다.",
+                                            is_primary,
+                                            busy,
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.confirm_discard(vec![p_discard.clone()], window, cx);
+                                            }),
+                                        ))
+                                    })
                                     .child(hover_button(
                                         group,
                                         SharedString::from(format!("btn-{staged}-{row}")),
                                         if staged { "취소" } else { "준비" },
+                                        if staged {
+                                            "이 파일을 준비됨에서 빼서 준비 안 됨으로 돌립니다. 파일 내용은 그대로입니다."
+                                        } else {
+                                            "이 파일의 변경을 준비됨으로 올려 다음 커밋에 넣습니다."
+                                        },
                                         is_primary,
                                         busy,
                                         cx.listener(move |this, _, window, cx| {
@@ -736,6 +857,7 @@ fn hover_button(
     group: SharedString,
     id: SharedString,
     label: &'static str,
+    tip: &'static str,
     visible: bool,
     busy: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -744,7 +866,33 @@ fn hover_button(
         .invisible()
         .when(visible, |d| d.visible())
         .group_hover(group, |s| s.visible())
-        .child(small_button(id, label, busy, on_click))
+        .child(small_button(id, label, busy, on_click).tooltip(move |_, cx| crate::view::tooltip(tip, cx)))
+}
+
+/// "버리기" on an unstaged row: shown on hover (or when the row is focused), in the danger colour.
+fn hover_discard(
+    group: SharedString,
+    id: SharedString,
+    tip: &'static str,
+    visible: bool,
+    busy: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .invisible()
+        .when(visible, |d| d.visible())
+        .group_hover(group, |s| s.visible())
+        .child(danger_button(id, "버리기", busy, on_click).tooltip(move |_, cx| crate::view::tooltip(tip, cx)))
+}
+
+/// `small_button` with danger-coloured text (for actions that throw work away).
+pub fn danger_button(
+    id: SharedString,
+    label: impl Into<SharedString>,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    small_button(id, label, disabled, on_click).text_color(theme::danger())
 }
 
 pub fn small_button(
@@ -752,7 +900,7 @@ pub fn small_button(
     label: impl Into<SharedString>,
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_shrink_0()
@@ -778,7 +926,7 @@ fn accent_button(
     label: SharedString,
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_shrink_0()
@@ -899,20 +1047,28 @@ impl Render for ChangesView {
                 .children(self.picked_lines_actions(cx))
         });
         let empty = self.entries.is_empty();
+        // The longest line sets how far the diff scrolls sideways.
+        let longest = diff.lines.iter().enumerate().max_by_key(|(_, l)| l.text.len()).map(|(i, _)| i);
         let diff_list = uniform_list(
             "work-diff",
             diff.lines.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                let visible = {
+                    let st = this.diff_scroll.0.borrow();
+                    (-f32::from(st.base_handle.offset().x), f32::from(st.base_handle.bounds().size.width))
+                };
                 range
                     .map(|ix| {
                         let line = &diff.lines[ix];
                         let text = this.selection.text(Doc::Diff, ix as u32, line.text.to_string(), cx);
                         let row = diff_row_with(ix, line, text);
-                        this.with_line_actions(ix, line, row, cx)
+                        this.with_line_actions(ix, line, row, visible, cx)
                     })
                     .collect()
             }),
         )
+        .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+        .with_width_from_item(longest)
         .track_scroll(&self.diff_scroll)
         .flex_1();
 
@@ -936,7 +1092,11 @@ impl Render for ChangesView {
             })
             .when(!empty && self.conflict_doc.is_some(), |d| d.child(self.conflict_view(cx)))
             .when(!empty && self.images.is_none() && self.conflict_doc.is_none(), |d| {
-                d.child(scrollbar::with_vertical("work-diff-sb", diff_list, scrollbar::base(&self.diff_scroll)))
+                let handle = scrollbar::base(&self.diff_scroll);
+                d.child(
+                    scrollbar::with_vertical("work-diff-sb", diff_list, handle.clone())
+                        .child(scrollbar::Scrollbar::horizontal("work-diff-hsb", handle)),
+                )
             })
             .when_some(self.images.as_ref().filter(|_| !empty), |d, sides| d.child(image_view::preview(sides)));
 

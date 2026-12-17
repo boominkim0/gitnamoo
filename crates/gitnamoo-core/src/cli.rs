@@ -406,6 +406,27 @@ pub fn unstage(workdir: &Path, paths: &[String]) -> Result<()> {
     run(workdir, &args).map(|_| ())
 }
 
+/// Throw away the unstaged changes under `paths`: tracked files go back to their
+/// staged (or committed) content, untracked files and folders are deleted.
+/// Ignored files are left alone.
+pub fn discard(workdir: &Path, paths: &[String]) -> Result<()> {
+    // `restore` fails on a path it doesn't track, so give it only the tracked ones
+    // (a folder counts when anything in it is tracked).
+    let tracked: Vec<&str> = paths
+        .iter()
+        .map(String::as_str)
+        .filter(|p| run(workdir, &["ls-files", "-z", "--", p]).is_ok_and(|out| !out.is_empty()))
+        .collect();
+    if !tracked.is_empty() {
+        let mut args = vec!["restore", "--worktree", "--"];
+        args.extend(tracked);
+        run(workdir, &args)?;
+    }
+    let mut args = vec!["clean", "-f", "-d", "-q", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    run(workdir, &args).map(|_| ())
+}
+
 pub fn stage_all(workdir: &Path) -> Result<()> {
     run(workdir, &["add", "-A"]).map(|_| ())
 }

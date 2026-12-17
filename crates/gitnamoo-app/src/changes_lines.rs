@@ -23,21 +23,35 @@ impl ChangesView {
     }
 
     /// Wrap a diff row with its hunk buttons or a clickable gutter for picking lines.
-    pub(super) fn with_line_actions(&self, ix: usize, line: &DiffLine, row: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+    /// `visible` is (left, width) of the part of the row on screen: the diff scrolls
+    /// sideways, and the hunk buttons stay at the right edge of what is visible.
+    pub(super) fn with_line_actions(
+        &self,
+        ix: usize,
+        line: &DiffLine,
+        row: AnyElement,
+        visible: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.patch.is_none() {
             return row;
         }
         let Some(staged) = self.picked_staged() else { return row };
         let busy = self.busy;
-        match self.targets.get(ix).copied() {
+        let target = self.targets.get(ix).copied();
+        let row = self.with_hunk_hover(ix, row);
+        match target {
             Some(RowTarget::Hunk(h)) => {
                 let buttons = div()
                     .absolute()
                     .top_0()
-                    .right(px(10.))
+                    .left(px(visible.0))
+                    .w(px(visible.1))
+                    .pr(px(10.))
                     .h_full()
                     .flex()
                     .items_center()
+                    .justify_end()
                     .gap(px(4.))
                     .child(mini_button(
                         SharedString::from(format!("hunk-apply-{h}")),
@@ -48,7 +62,18 @@ impl ChangesView {
                             let to = if staged { ApplyTo::Unstage } else { ApplyTo::Stage };
                             this.apply_hunk(h, to, window, cx);
                         }),
-                    ))
+                    )
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.set_hunk_hover(h, false, *hovered, cx)))
+                    .tooltip(move |_, cx| {
+                        crate::view::tooltip(
+                            if staged {
+                                "이 구간(강조된 부분)만 준비됨에서 빼서 준비 안 됨으로 돌립니다. 파일 내용은 그대로입니다."
+                            } else {
+                                "이 구간(강조된 부분)만 준비됨으로 올려 다음 커밋에 넣습니다. 파일의 다른 변경은 그대로 남습니다."
+                            },
+                            cx,
+                        )
+                    }))
                     .when(!staged, |d| {
                         d.child(mini_button(
                             SharedString::from(format!("hunk-discard-{h}")),
@@ -56,7 +81,14 @@ impl ChangesView {
                             true,
                             busy,
                             cx.listener(move |this, _, window, cx| this.confirm_discard_hunk(h, window, cx)),
-                        ))
+                        )
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.set_hunk_hover(h, true, *hovered, cx)))
+                        .tooltip(|_, cx| {
+                            crate::view::tooltip(
+                                "이 구간(빨갛게 강조된 부분)의 변경만 버립니다. 파일의 다른 변경은 그대로 남습니다. 되돌릴 수 없습니다.",
+                                cx,
+                            )
+                        }))
                     });
                 div().relative().w_full().child(row).child(buttons).into_any_element()
             }
@@ -90,6 +122,47 @@ impl ChangesView {
             }
             _ => row,
         }
+    }
+
+    fn set_hunk_hover(&mut self, h: usize, discard: bool, hovered: bool, cx: &mut Context<Self>) {
+        let next = if hovered {
+            Some((h, discard))
+        } else if self.hunk_hover == Some((h, discard)) {
+            None
+        } else {
+            return;
+        };
+        if self.hunk_hover != next {
+            self.hunk_hover = next;
+            cx.notify();
+        }
+    }
+
+    /// While a hunk button is hovered, tint every row of that hunk (accent for
+    /// 준비/취소, red for 버리기) with a bar on the left, like a selection.
+    fn with_hunk_hover(&self, ix: usize, row: AnyElement) -> AnyElement {
+        let target = self.targets.get(ix).copied();
+        let hunk = match target {
+            Some(RowTarget::Hunk(h) | RowTarget::Line(h, _)) => h,
+            _ => return row,
+        };
+        let Some((_, discard)) = self.hunk_hover.filter(|(hh, _)| *hh == hunk) else { return row };
+        let base = if discard { theme::danger() } else { theme::accent() };
+        let mut tint = base;
+        tint.a = if theme::is_dark() { 0.22 } else { 0.14 };
+        let first = matches!(target, Some(RowTarget::Hunk(_)));
+        let last = !matches!(self.targets.get(ix + 1), Some(RowTarget::Line(h, _)) if *h == hunk);
+        let overlay = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .bg(tint)
+            .border_l_4()
+            .border_color(base)
+            .when(first, |d| d.border_t_1())
+            .when(last, |d| d.border_b_1());
+        div().relative().w_full().child(row).child(overlay).into_any_element()
     }
 
     /// Toggle one changed line, or with Shift add every changed line from the anchor.
@@ -196,7 +269,7 @@ pub(super) fn mini_button(
     danger: bool,
     disabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex_shrink_0()
