@@ -63,7 +63,9 @@ pub fn anchor(id: &'static str) -> impl IntoElement {
         |_, _, _, _| {},
     )
     .absolute()
-    .inset_0()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Bounds painted in the previous or the current frame.
@@ -197,10 +199,7 @@ impl Render for TourView {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus(window, cx)));
         root = match hole {
             Some(h) => root
-                .child(band(0., 0., win.0, h.y))
-                .child(band(0., h.bottom(), win.0, win.1 - h.bottom()))
-                .child(band(0., h.y, h.x, h.h))
-                .child(band(h.right(), h.y, win.0 - h.right(), h.h))
+                .child(dim_with_hole(h, dim))
                 .child(
                     div()
                         .absolute()
@@ -208,7 +207,7 @@ impl Render for TourView {
                         .top(px(h.y))
                         .w(px(h.w))
                         .h(px(h.h))
-                        .rounded(px(8.))
+                        .rounded(px(HOLE_R))
                         .border_2()
                         .border_color(theme::accent()),
                 ),
@@ -283,4 +282,49 @@ impl Render for TourView {
 
         root.child(card).child(check)
     }
+}
+
+/// Corner radius of the spotlight (its ring and the hole in the dimming).
+const HOLE_R: f32 = 8.0;
+
+/// The dimming over the whole window with a rounded hole at `h`, painted as one
+/// even-odd path so the hole's corners match the ring (no light slivers).
+fn dim_with_hole(h: Rect, dim: gpui::Rgba) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            use gpui::{PathBuilder, point};
+            let o = bounds.origin;
+            let at = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
+            let (w, hh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let mut b = PathBuilder::fill();
+            // The window.
+            b.move_to(at(0., 0.));
+            b.line_to(at(w, 0.));
+            b.line_to(at(w, hh));
+            b.line_to(at(0., hh));
+            b.close();
+            // The hole: a rounded rectangle (quarter circles as cubics).
+            let r = HOLE_R.min(h.w / 2.).min(h.h / 2.);
+            let k = r * 0.5523;
+            let (x0, y0, x1, y1) = (h.x, h.y, h.right(), h.bottom());
+            b.move_to(at(x0 + r, y0));
+            b.line_to(at(x1 - r, y0));
+            b.cubic_bezier_to(at(x1, y0 + r), at(x1 - r + k, y0), at(x1, y0 + r - k));
+            b.line_to(at(x1, y1 - r));
+            b.cubic_bezier_to(at(x1 - r, y1), at(x1, y1 - r + k), at(x1 - r + k, y1));
+            b.line_to(at(x0 + r, y1));
+            b.cubic_bezier_to(at(x0, y1 - r), at(x0 + r - k, y1), at(x0, y1 - r + k));
+            b.line_to(at(x0, y0 + r));
+            b.cubic_bezier_to(at(x0 + r, y0), at(x0, y0 + r - k), at(x0 + r - k, y0));
+            b.close();
+            if let Ok(path) = b.build() {
+                window.paint_path(path, dim);
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
