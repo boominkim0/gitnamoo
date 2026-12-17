@@ -12,6 +12,8 @@ use gpui::{
 };
 
 use crate::input::{EnterPressed, TextInput};
+use crate::selection::{Doc, SelectHost, Selection};
+use crate::CopyText;
 use crate::{recent, scrollbar, theme};
 
 #[path = "bulk_register.rs"]
@@ -52,10 +54,12 @@ pub struct Picker {
     info_scroll: gpui::ScrollHandle,
     /// Collapsed sidebar sections: "recent", "folders", or a work-folder path.
     collapsed: HashSet<String>,
-    /// Repositories added with "모든 저장소 등록" (bulk_register.rs).
+    /// Repositories added with "저장소 등록" (bulk_register.rs).
     registered: Vec<PathBuf>,
-    /// The "모든 저장소 등록" panel, shown on the right while open.
+    /// The "저장소 등록" panel, shown on the right while open.
     bulk: Option<(Entity<BulkPanel>, Subscription)>,
+    /// Mouse selection over the text on the right (every text block is selectable).
+    selection: Selection,
     _subs: Vec<Subscription>,
 }
 
@@ -95,6 +99,7 @@ impl Picker {
             info: None,
             registered: bulk_register::openable_paths(),
             bulk: None,
+            selection: Selection::new(gpui::UniformListScrollHandle::new(), 20.),
         };
         this.rescan(cx);
         if let Some(p) = this.selected.clone() {
@@ -215,17 +220,16 @@ impl Picker {
         .detach();
     }
 
+    /// "저장소 등록…" opens the panel on the right, or closes it when it is open
+    /// (picking a repository on the left closes it too).
     fn open_bulk(&mut self, cx: &mut Context<Self>) {
-        if self.bulk.is_some() {
+        if self.bulk.take().is_some() {
+            cx.notify();
             return;
         }
         let panel = cx.new(BulkPanel::new);
         let sub = cx.subscribe(&panel, |this, _, ev: &BulkEvent, cx| match ev {
             BulkEvent::Open(paths) => cx.emit(PickedMany(paths.clone())),
-            BulkEvent::Close => {
-                this.bulk = None;
-                cx.notify();
-            }
             BulkEvent::FoldersChanged => {
                 this.folders = recent::work_folders();
                 this.rescan(cx);
@@ -286,7 +290,7 @@ impl Picker {
             }))
     }
 
-    /// Logo, search and "open folder": pinned above the scrolling list.
+    /// Logo, search and "저장소 등록": pinned above the scrolling list.
     fn render_sidebar_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex_shrink_0()
@@ -307,35 +311,19 @@ impl Picker {
             .child(
                 div().p_3().flex().flex_col().gap_2().child(self.search.clone()).child(
                     div()
-                        .id("choose-folder")
+                        .id("bulk-open-panel")
                         .px_3()
                         .py(px(5.))
                         .rounded_md()
                         .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::on_accent())
                         .bg(theme::accent())
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .flex()
                         .justify_center()
-                        .child(if cfg!(target_os = "macos") { "다른 폴더 열기…  ⌘O" } else { "다른 폴더 열기…  Ctrl+O" })
-                        .on_click(cx.listener(|this, _, _, cx| this.choose_folder(cx))),
-                ).child(
-                    div()
-                        .id("bulk-open-panel")
-                        .px_3()
-                        .py(px(5.))
-                        .rounded_md()
-                        .text_sm()
-                        .border_1()
-                        .border_color(theme::border())
-                        .when(self.bulk.is_some(), |d| d.bg(theme::selection()))
-                        .when(self.bulk.is_none(), |d| d.bg(theme::bg()))
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.9))
-                        .flex()
-                        .justify_center()
-                        .child("모든 저장소 등록…")
+                        .child("저장소 등록…")
                         .on_click(cx.listener(|this, _, _, cx| this.open_bulk(cx))),
                 ),
             )
@@ -403,29 +391,6 @@ impl Picker {
                 div().px_4().text_sm().text_color(theme::text_muted()).child("'+ 폴더'로 저장소를 모아둔 폴더를 추가하세요"),
             );
         }
-        // First run: point at the usual repository folders in the home folder.
-        let suggested = bulk_register::suggestions(&self.folders);
-        if self.registered.is_empty() && !suggested.is_empty() {
-            let names: Vec<String> = suggested.iter().take(3).map(|p| tilde(p)).collect();
-            list = list.child(
-                div()
-                    .id("bulk-suggest-hint")
-                    .mx_2()
-                    .my_1()
-                    .px_2()
-                    .py(px(6.))
-                    .rounded_md()
-                    .border_1()
-                    .border_dashed()
-                    .border_color(theme::border())
-                    .text_xs()
-                    .text_color(theme::text_soft())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::hover()))
-                    .child(format!("{} 에서 저장소를 한 번에 찾아 등록하려면 누릅니다.", names.join(", ")))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_bulk(cx))),
-            );
-        }
         for (fi, folder) in self.folders.clone().iter().enumerate() {
             let key = folder.display().to_string();
             let open = !self.collapsed.contains(&key);
@@ -479,6 +444,18 @@ impl Picker {
         list
     }
 
+    /// Selectable text: the next selection document after `n`.
+    fn sel(&self, n: &mut u32, text: impl Into<SharedString>, cx: &mut Context<Self>) -> AnyElement {
+        *n += 1;
+        self.selection.text(Doc::Info(*n), 0, text, cx)
+    }
+
+    fn copy_text(&mut self, _: &CopyText, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(t) = self.selection.selected_text() {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(t));
+        }
+    }
+
     fn render_info(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(path) = self.selected.clone() else {
             return div()
@@ -495,6 +472,8 @@ impl Picker {
         };
         let info = self.info.as_ref().filter(|(p, _)| *p == path).map(|(_, i)| i.clone());
         let open_path = path.clone();
+        // Each text block is its own selection document, numbered in render order.
+        let mut n = 0u32;
         let header = div()
             .flex()
             .items_start()
@@ -507,8 +486,8 @@ impl Picker {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_2xl().font_weight(FontWeight::BOLD).truncate().child(name(&path)))
-                    .child(div().text_sm().font_family(theme::MONO).text_color(theme::text_muted()).child(tilde(&path))),
+                    .child(div().text_2xl().font_weight(FontWeight::BOLD).truncate().child(self.sel(&mut n, name(&path), cx)))
+                    .child(div().text_sm().font_family(theme::MONO).text_color(theme::text_muted()).child(self.sel(&mut n, tilde(&path), cx))),
             )
             .child(
                 div()
@@ -544,12 +523,12 @@ impl Picker {
         // Git facts.
         let o = &info.overview;
         let mut facts = div().flex().flex_col().gap_1().text_sm();
-        let fact = |k: &str, v: String| {
+        let mut fact = |k: &str, v: String| {
             div()
                 .flex()
                 .gap_3()
-                .child(div().w(px(72.)).flex_shrink_0().text_color(theme::text_muted()).child(k.to_string()))
-                .child(div().min_w_0().child(v))
+                .child(div().w(px(72.)).flex_shrink_0().text_color(theme::text_muted()).child(self.sel(&mut n, k, cx)))
+                .child(div().min_w_0().child(self.sel(&mut n, v, cx)))
         };
         facts = facts.child(fact("브랜치", o.branch.clone().unwrap_or_else(|| "(detached HEAD)".into())));
         if let Some((s, a, t)) = &o.last_commit {
@@ -569,8 +548,8 @@ impl Picker {
                         .flex()
                         .flex_col()
                         .gap_px()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(kind.clone()))
-                        .children(lines.iter().map(|l| div().text_color(theme::text_muted()).child(l.clone()))),
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(self.sel(&mut n, kind.clone(), cx)))
+                        .children(lines.iter().map(|l| div().text_color(theme::text_muted()).child(self.sel(&mut n, l.clone(), cx)))),
                 );
             }
             body = body.child(card("프로젝트", p.into_any_element()));
@@ -578,7 +557,7 @@ impl Picker {
 
         if !info.top_level.is_empty() {
             let mut grid = div().flex().flex_wrap().gap_2().text_xs();
-            for (n, is_dir) in &info.top_level {
+            for (name, is_dir) in &info.top_level {
                 grid = grid.child(
                     div()
                         .px_2()
@@ -588,14 +567,17 @@ impl Picker {
                         .border_1()
                         .border_color(theme::border())
                         .font_family(theme::MONO)
-                        .child(if *is_dir { format!("{n}/") } else { n.clone() }),
+                        .child(self.sel(&mut n, if *is_dir { format!("{name}/") } else { name.clone() }, cx)),
                 );
             }
             body = body.child(card("최상위 항목", grid.into_any_element()));
         }
 
         match &info.readme {
-            Some((file, text)) => body = body.child(card(file, render_markdown(text).into_any_element())),
+            Some((file, text)) => {
+                let readme = render_markdown(text, &mut |t| self.sel(&mut n, t, cx));
+                body = body.child(card(file, readme.into_any_element()))
+            }
             None => body = body.child(div().text_sm().text_color(theme::text_muted()).child("README 파일이 없습니다")),
         }
         body.into_any_element()
@@ -731,7 +713,7 @@ fn yaml_value(text: &str, key: &str) -> Option<String> {
 
 /// Minimal Markdown: headings, lists, code blocks, quotes, paragraphs.
 /// Inline markup is simplified to plain text.
-fn render_markdown(text: &str) -> impl IntoElement {
+fn render_markdown(text: &str, sel: &mut dyn FnMut(String) -> AnyElement) -> gpui::Div {
     let mut out = div().flex().flex_col().gap_1().text_sm();
     let mut code: Option<Vec<String>> = None;
     for (n, raw) in text.lines().enumerate() {
@@ -742,7 +724,7 @@ fn render_markdown(text: &str) -> impl IntoElement {
         let line = raw.trim_end();
         if line.trim_start().starts_with("```") {
             match code.take() {
-                Some(lines) => out = out.child(code_block(lines)),
+                Some(lines) => out = out.child(code_block(lines, sel)),
                 None => code = Some(Vec::new()),
             }
             continue;
@@ -755,11 +737,11 @@ fn render_markdown(text: &str) -> impl IntoElement {
         if t.is_empty() {
             out = out.child(div().h(px(6.)));
         } else if let Some(h) = t.strip_prefix("# ") {
-            out = out.child(div().pt_2().text_xl().font_weight(FontWeight::BOLD).child(inline(h)));
+            out = out.child(div().pt_2().text_xl().font_weight(FontWeight::BOLD).child(sel(inline(h))));
         } else if let Some(h) = t.strip_prefix("## ") {
-            out = out.child(div().pt_2().text_lg().font_weight(FontWeight::BOLD).child(inline(h)));
+            out = out.child(div().pt_2().text_lg().font_weight(FontWeight::BOLD).child(sel(inline(h))));
         } else if let Some(h) = t.strip_prefix("### ").or_else(|| t.strip_prefix("#### ")) {
-            out = out.child(div().pt_1().font_weight(FontWeight::SEMIBOLD).child(inline(h)));
+            out = out.child(div().pt_1().font_weight(FontWeight::SEMIBOLD).child(sel(inline(h))));
         } else if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")).or_else(|| t.strip_prefix("+ ")) {
             let indent = (line.len() - t.len()) as f32 * 6.0;
             out = out.child(
@@ -768,25 +750,25 @@ fn render_markdown(text: &str) -> impl IntoElement {
                     .gap_2()
                     .pl(px(8. + indent))
                     .child(div().text_color(theme::text_muted()).child("•"))
-                    .child(div().min_w_0().whitespace_normal().child(inline(item))),
+                    .child(div().min_w_0().whitespace_normal().child(sel(inline(item)))),
             );
         } else if let Some(q) = t.strip_prefix("> ") {
             out = out.child(
-                div().pl_3().border_l_2().border_color(theme::border()).text_color(theme::text_muted()).child(inline(q)),
+                div().pl_3().border_l_2().border_color(theme::border()).text_color(theme::text_muted()).child(sel(inline(q))),
             );
         } else if t.starts_with("<") || t.starts_with("![") || t.chars().all(|c| matches!(c, '-' | '=' | '*' | '_' | '|' | ':' | ' ')) {
             // HTML, images and rules/table separators are skipped.
         } else {
-            out = out.child(div().whitespace_normal().child(inline(t)));
+            out = out.child(div().whitespace_normal().child(sel(inline(t))));
         }
     }
     if let Some(lines) = code {
-        out = out.child(code_block(lines));
+        out = out.child(code_block(lines, sel));
     }
     out
 }
 
-fn code_block(lines: Vec<String>) -> impl IntoElement {
+fn code_block(lines: Vec<String>, sel: &mut dyn FnMut(String) -> AnyElement) -> gpui::Div {
     div()
         .my_1()
         .p_3()
@@ -796,7 +778,7 @@ fn code_block(lines: Vec<String>) -> impl IntoElement {
         .border_color(theme::border())
         .font_family(theme::MONO)
         .text_xs()
-        .children(lines.into_iter().map(|l| div().whitespace_nowrap().child(if l.is_empty() { " ".to_string() } else { l })))
+        .children(lines.into_iter().map(|l| div().whitespace_nowrap().child(sel(if l.is_empty() { " ".to_string() } else { l }))))
 }
 
 /// Strip inline Markdown: `**b**`, `*i*`, `` `c` ``, `[text](url)` → plain text.
@@ -914,9 +896,28 @@ fn tilde(p: &Path) -> String {
 
 impl Render for Picker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.selection.begin_frame();
         div()
             .id("picker")
+            .key_context("Picker")
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::copy_text))
+            // Clicking anywhere else drops the text selection; text stops the event first.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.selection.clear() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.selection.drag_to(ev.position) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.selection.end_drag()))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, _, _, _| this.selection.end_drag()))
             .size_full()
             .flex()
             .bg(theme::bg())
@@ -950,6 +951,8 @@ impl Render for Picker {
                     .map(|d| match &self.bulk {
                         Some((panel, _)) => d.child(panel.clone()),
                         None => d
+                            // Take focus from the search box so ⌘C copies the selected text.
+                            .capture_any_mouse_down(cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
                             .child(self.render_info(cx))
                             .child(scrollbar::Scrollbar::vertical("picker-info-sb", self.info_scroll.clone())),
                     }),
@@ -974,5 +977,11 @@ mod tests {
     fn inline_markdown() {
         assert_eq!(inline("See **the** [docs](https://x.y) and `code`"), "See the docs and code");
         assert_eq!(inline("a [b] c"), "a [b] c");
+    }
+}
+
+impl SelectHost for Picker {
+    fn selection(&mut self) -> &mut Selection {
+        &mut self.selection
     }
 }

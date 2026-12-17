@@ -1,4 +1,4 @@
-//! "모든 저장소 등록": find every repository under the work folders in the
+//! "저장소 등록": find every repository under the work folders in the
 //! background and register them all at once; pick several and open them as tabs.
 //!
 //! A child module of `picker` (shares its row and card helpers).
@@ -17,7 +17,6 @@ const DEPTH_RANGE: (usize, usize) = (1, 8);
 
 pub enum BulkEvent {
     Open(Vec<PathBuf>),
-    Close,
     /// Work folders were added or removed here.
     FoldersChanged,
     /// The registered list changed.
@@ -100,7 +99,6 @@ pub struct BulkPanel {
     folders: Vec<PathBuf>,
     depth: usize,
     progress: Option<Arc<Progress>>,
-    result: Option<String>,
     registered: Vec<Registered>,
     checked: HashSet<PathBuf>,
     scroll: ScrollHandle,
@@ -119,7 +117,6 @@ impl BulkPanel {
             folders: recent::work_folders(),
             depth,
             progress: None,
-            result: None,
             registered: registered(),
             checked: HashSet::new(),
             scroll: ScrollHandle::new(),
@@ -158,6 +155,40 @@ impl BulkPanel {
         .detach();
     }
 
+    /// "저장소 폴더 선택…": pick repository folders outside the work folders and register them.
+    fn add_repos(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("등록".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            this.update(cx, |this, cx| {
+                let picked = paths.len();
+                let found: Vec<scan::Found> =
+                    paths.into_iter().filter_map(|p| scan::classify(&p).map(|kind| scan::Found { path: p, kind })).collect();
+                let repos = found.len();
+                let mut list = registered();
+                let new = merge(&mut list, found);
+                save_registered(&list);
+                this.registered = list;
+                let text = match (repos, new) {
+                    (0, _) => "고른 폴더가 Git 저장소가 아닙니다.".to_string(),
+                    (_, 0) => "이미 등록한 저장소입니다.".to_string(),
+                    _ if repos < picked => format!("저장소 {new}개를 등록했습니다. Git 저장소가 아닌 폴더 {}개는 뺐습니다.", picked - repos),
+                    _ => format!("저장소 {new}개를 등록했습니다."),
+                };
+                crate::notices::push(if repos == 0 { crate::notices::Kind::Error } else { crate::notices::Kind::Info }, text, None, cx);
+                cx.emit(BulkEvent::Registered);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn set_depth(&mut self, depth: usize, cx: &mut Context<Self>) {
         self.depth = depth.clamp(DEPTH_RANGE.0, DEPTH_RANGE.1);
         recent::save_layout(&[("scan_depth", self.depth.to_string())]);
@@ -170,7 +201,6 @@ impl BulkPanel {
         }
         let progress = Arc::new(Progress::default());
         self.progress = Some(progress.clone());
-        self.result = None;
         cx.notify();
         let (roots, depth) = (self.folders.clone(), self.depth);
         // Redraw the counters while searching.
@@ -196,13 +226,14 @@ impl BulkPanel {
                 let new = merge(&mut list, found);
                 save_registered(&list);
                 this.registered = list;
-                this.result = Some(if cancelled {
+                let text = if cancelled {
                     format!("찾기를 멈췄습니다. 그때까지 찾은 저장소 {total}개를 등록했습니다(새로 {new}개).")
                 } else if total == 0 {
                     "저장소를 찾지 못했습니다. 작업 폴더나 찾을 깊이를 바꿔 보세요.".to_string()
                 } else {
                     format!("저장소 {total}개를 찾아 등록했습니다(새로 {new}개).")
-                });
+                };
+                crate::notices::push(if total == 0 { crate::notices::Kind::Error } else { crate::notices::Kind::Info }, text, None, cx);
                 cx.emit(BulkEvent::Registered);
                 cx.notify();
             })
@@ -317,8 +348,8 @@ impl BulkPanel {
                 .flex()
                 .items_center()
                 .gap_2()
-                .pt_2()
-                .child(button("bulk-add-folder", "폴더 추가…", false, cx.listener(|this, _, _, cx| this.choose_folders(cx))))
+                .pt_1()
+                .when(!scanning, |d| d.child(button("bulk-add-folder", "폴더 추가…", false, cx.listener(|this, _, _, cx| this.choose_folders(cx)))))
                 .child(div().flex_1())
                 .child(div().text_xs().text_color(theme::text_muted()).child("찾을 깊이"))
                 .child(button("bulk-depth-down", "−", false, cx.listener(move |this, _, _, cx| this.set_depth(depth.saturating_sub(1), cx))))
@@ -328,6 +359,7 @@ impl BulkPanel {
         col = col.child(div().text_xs().text_color(theme::text_dim()).child(format!(
             "각 폴더 아래 {depth}단계까지 찾습니다. 숨김 폴더와 node_modules·target·build·Pods 같은 폴더는 건너뜁니다."
         )));
+        col = col.child(div().h(px(1.)).my_1().bg(theme::border())).child(self.render_scan_bar(cx));
         col.into_any_element()
     }
 
@@ -347,8 +379,12 @@ impl BulkPanel {
                 .into_any_element()
             }
             None => bar
-                .child(div().flex_1().text_color(theme::text_soft()).children(self.result.clone()))
-                .child(button("bulk-start", "찾아서 모두 등록", !self.folders.is_empty(), cx.listener(|this, _, _, cx| this.start_scan(cx))))
+                .child(div().flex_1().text_xs().text_color(theme::text_muted()).child(if self.folders.is_empty() {
+                    "작업 폴더를 먼저 추가합니다."
+                } else {
+                    "이미 등록한 저장소는 그대로 두고 새로 찾은 것만 더합니다."
+                }))
+                .child(button("bulk-start", "찾아서 등록", false, cx.listener(|this, _, _, cx| this.start_scan(cx))))
                 .into_any_element(),
         }
     }
@@ -448,31 +484,85 @@ impl Render for BulkPanel {
                     .child(
                         div()
                             .flex()
-                            .items_start()
-                            .gap_4()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().text_2xl().font_weight(FontWeight::BOLD).child("모든 저장소 등록"))
-                                    .child(div().text_sm().text_color(theme::text_muted()).child(
-                                        "작업 폴더 아래에 있는 Git 저장소를 모두 찾아 한 번에 등록합니다. 등록한 저장소는 왼쪽 '등록한 저장소'와 검색에 나옵니다.",
-                                    )),
-                            )
-                            .child(button("bulk-close", "닫기", false, cx.listener(|_, _, _, cx| cx.emit(BulkEvent::Close)))),
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_2xl().font_weight(FontWeight::BOLD).child("저장소 등록"))
+                            .child(div().text_sm().text_color(theme::text_muted()).child(
+                                "등록한 저장소는 새 탭 왼쪽 '등록한 저장소'와 검색에 나와 바로 열 수 있습니다.",
+                            )),
                     )
-                    .child(card("찾을 폴더", self.render_folders(cx)))
-                    .child(self.render_scan_bar(cx))
-                    .child(card(&format!("등록한 저장소 ({count}) · 골라서 탭으로 열기"), self.render_list(cx))),
+                    .child(section(
+                        "1",
+                        "저장소 직접 고르기",
+                        "저장소 폴더를 직접 골라 등록합니다. 여러 개를 한꺼번에 고를 수 있습니다.",
+                        div()
+                            .flex()
+                            .child(button("bulk-add-one", "저장소 폴더 선택…", true, cx.listener(|this, _, _, cx| this.add_repos(cx))))
+                            .into_any_element(),
+                    ))
+                    .child(section(
+                        "2",
+                        "작업 폴더에서 찾기",
+                        "저장소가 많다면 모아 둔 폴더(예: ~/workspace)를 넣어 그 아래 Git 저장소를 모두 찾아 한 번에 등록합니다.",
+                        self.render_folders(cx),
+                    ))
+                    .child(section(
+                        "",
+                        &format!("등록한 저장소 {count}"),
+                        "골라서 탭으로 열거나 목록에서 뺍니다. 두 번 누르면 바로 열립니다.",
+                        self.render_list(cx),
+                    )),
             )
             .child(scrollbar::Scrollbar::vertical("bulk-sb", self.scroll.clone()))
     }
 }
 
 // ---------------------------------------------------------------- widgets
+
+/// A titled block of the panel: an optional step number, title, one-line help, content.
+fn section(step: &str, title: &str, help: &str, content: AnyElement) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme::border())
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .when(!step.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .size(px(22.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(theme::selection())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme::accent())
+                            .child(step.to_string()),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+                        .child(div().text_xs().text_color(theme::text_muted()).whitespace_normal().child(help.to_string())),
+                ),
+        )
+        .child(content)
+}
 
 fn button(
     id: &'static str,
