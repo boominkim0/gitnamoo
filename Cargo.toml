@@ -5,6 +5,7 @@ members = ["crates/gitnamoo-core", "crates/gitnamoo-app"]
 [workspace.package]
 edition = "2024"
 version = "0.2.0"
+license = "MIT"
 
 [profile.release]
 lto = "thin"

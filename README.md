@@ -185,3 +185,10 @@ cargo build --release -p gitnamoo-app # Windows 에서는 target\release\gitnamo
 - 보이는 행 그래프 재계산: 60행에 약 23µs
 
 벤치마크: `cargo run --release -p gitnamoo-core --example load -- <repo>`
+
+## 라이선스
+
+이 프로젝트는 [MIT License](./LICENSE)로 배포합니다. Copyright (c) 2026 Boomin Kim (boominkim0) and gitnamoo contributors.
+
+- 전문: [LICENSE](./LICENSE)
+- `crates/gitnamoo-app/src/input.rs`는 Zed Industries의 gpui 예제(`examples/input.rs`, Apache-2.0)를 바탕으로 수정한 파일입니다.
